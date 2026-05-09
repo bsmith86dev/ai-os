@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python .claude/hooks/check-bash.py"
+            "command": "python \"%CLAUDE_PROJECT_DIR%\\.claude\\hooks\\check-bash.py\""
           }
         ]
       },
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python .claude/hooks/check-write.py"
+            "command": "python \"%CLAUDE_PROJECT_DIR%\\.claude\\hooks\\check-write.py\""
           }
         ]
       }
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python .claude/hooks/format-py.py"
+            "command": "python \"%CLAUDE_PROJECT_DIR%\\.claude\\hooks\\format-py.py\""
           }
         ]
       }
