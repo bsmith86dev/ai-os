@@ -2,3 +2,6 @@ fastapi==0.115.6
 uvicorn[standard]==0.32.1
 python-multipart==0.0.20
 faster-whisper==1.1.0
+# faster-whisper 1.1.0 utils.py imports `requests` directly but it's
+# not listed in the package's install_requires — add it explicitly.
+requests==2.32.3
