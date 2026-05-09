@@ -1,0 +1,84 @@
+# Optional metrics + logs profile.
+# Off by default. Enable with:
+#   docker compose --profile observability up -d
+#
+# UIs (host-loopback only):
+#   Grafana    http://127.0.0.1:3000   (login: admin / GRAFANA_ADMIN_PASSWORD from .env)
+#   Prometheus http://127.0.0.1:9090   (no auth — internal use)
+#
+# Loki + Promtail are not exposed to the host; Grafana queries Loki on the
+# internal network only.
+
+services:
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: ai-prometheus
+    restart: unless-stopped
+    profiles: ["observability"]
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./compose/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    networks:
+      - ai-network
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: ai-grafana
+    restart: unless-stopped
+    profiles: ["observability"]
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD must be set in .env}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./compose/observability/grafana-provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - loki
+    networks:
+      - ai-network
+
+  loki:
+    image: grafana/loki:3.2.1
+    container_name: ai-loki
+    restart: unless-stopped
+    profiles: ["observability"]
+    volumes:
+      - ./compose/observability/loki-config.yml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    command: -config.file=/etc/loki/local-config.yaml
+    networks:
+      - ai-network
+
+  promtail:
+    image: grafana/promtail:3.2.1
+    container_name: ai-promtail
+    restart: unless-stopped
+    profiles: ["observability"]
+    volumes:
+      - ./compose/observability/promtail-config.yml:/etc/promtail/config.yml:ro
+      - /var/log:/var/log:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+    networks:
+      - ai-network
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  loki_data:

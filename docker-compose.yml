@@ -17,3 +17,16 @@ include:
     project_directory: .
   - path: compose/gpu.yml
     project_directory: .
+
+# Observability is intentionally NOT in the include chain.
+# Compose evaluates `${...:?error}` interpolations eagerly even for
+# profile-gated services, so listing observability here would force
+# every `docker compose <anything>` to require GRAFANA_ADMIN_PASSWORD.
+# Opt in explicitly:
+#
+#   docker compose -f docker-compose.yml -f compose/observability.yml \
+#       --profile observability up -d
+#
+# To stop the observability profile only:
+#   docker compose -f docker-compose.yml -f compose/observability.yml \
+#       --profile observability down

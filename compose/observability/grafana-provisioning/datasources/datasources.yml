@@ -1,0 +1,18 @@
+# Auto-provision Prometheus + Loki as Grafana datasources on first start.
+# Anything else (dashboards, alerts) is added through the UI for now.
+
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://ai-prometheus:9090
+    isDefault: true
+    editable: true
+
+  - name: Loki
+    type: loki
+    access: proxy
+    url: http://ai-loki:3100
+    editable: true

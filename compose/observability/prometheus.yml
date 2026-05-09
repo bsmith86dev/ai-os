@@ -1,0 +1,35 @@
+# Prometheus scrape config for ai-os.
+#
+# Targets that don't yet expose /metrics will appear as DOWN — this is
+# expected and gets fixed in Phase 7 (orchestrator/main.py adds a
+# prometheus_client middleware).
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    project: ai-os
+
+scrape_configs:
+  # Self
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Vector store (qdrant exposes /metrics natively)
+  - job_name: qdrant
+    static_configs:
+      - targets: ['ai-qdrant:6333']
+
+  # LiteLLM gateway. Exposes /metrics; auth depends on configuration.
+  # If scrape returns 401, set bearer_token: <LITELLM_MASTER_KEY> here.
+  - job_name: litellm
+    static_configs:
+      - targets: ['ai-litellm:4000']
+    metrics_path: /metrics
+
+  # Orchestrator (placeholder — /metrics added in Phase 7).
+  - job_name: orchestrator
+    static_configs:
+      - targets: ['ai-orchestrator:8000']
+    metrics_path: /metrics
