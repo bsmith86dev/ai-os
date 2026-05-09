@@ -202,6 +202,11 @@ services:
     ports:
       - "8001:8000"
     environment:
+      # LiteLLM gateway — orchestrator now talks to all models through here.
+      - LITELLM_BASE=http://ai-litellm:4000
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
+
+      # Direct service URLs — kept for legacy code paths and the GPU controller.
       - OLLAMA_BASE=http://ai-ollama:11434
       - VISION_BASE=http://ai-vision:8000
       - QDRANT_URL=http://ai-qdrant:6333
@@ -215,6 +220,8 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
+      ai-litellm:
+        condition: service_started
       ollama:
         condition: service_healthy
       qdrant:
