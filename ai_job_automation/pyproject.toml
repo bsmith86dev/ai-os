@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-job-automation"
+version = "0.1.0"
+description = "Canonical-resume-driven ATS-safe job automation toolkit"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "typer>=0.12.3",
+  "requests>=2.31.0",
+  "reportlab>=4.0.0",
+  "python-docx>=1.1.0"
+]
+
+[project.scripts]
+ai-job = "ai_job_automation.cli:main"

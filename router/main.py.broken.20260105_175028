@@ -1,0 +1,151 @@
+from fastapi import FastAPI
+from pydantic import BaseModel, Field
+import os, uuid, time
+import httpx
+
+
+def _qdrant_query_points(qdrant, collection_name, vector, limit=5):
+    # Compatibility wrapper across qdrant-client versions.
+    # Prefer query_points(); fall back to search() if present.
+
+    if hasattr(qdrant, "query_points"):
+        res = qdrant.query_points(
+            collection_name=collection_name,
+            query=vector,
+            limit=limit,
+            with_payload=True,
+        )
+        points = getattr(res, "points", None)
+        if points is not None:
+            return points
+        if isinstance(res, dict) and "result" in res:
+            return res["result"]
+        return res
+
+    if hasattr(qdrant, "search"):
+        return qdrant.search(
+            collection_name=collection_name,
+            query_vector=vector,
+            limit=limit,
+            with_payload=True,
+        )
+
+    raise AttributeError("Qdrant client has neither query_points nor search")
+
+
+from qdrant_client import QdrantClient
+from qdrant_client.models import Distance, VectorParams, PointStruct
+
+from fastembed import TextEmbedding
+
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://ollama:11434")
+VLLM_URL   = os.getenv("VLLM_URL",   "http://vllm:8000")
+COMFY_URL  = os.getenv("COMFY_URL",  "http://comfyui:3001")
+STT_URL    = os.getenv("STT_URL",    "http://stt-whisper:9000")
+TTS_URL    = os.getenv("TTS_URL",    "http://tts-piper:10200")
+
+QDRANT_URL = os.getenv("QDRANT_URL", "http://qdrant:6333")
+MEMORY_COLLECTION = os.getenv("MEMORY_COLLECTION", "aios_memory")
+
+app = FastAPI(title="AI-OS Local Router (Phase 3: Memory)")
+
+# ---- Core clients ----
+qdrant = QdrantClient(url=QDRANT_URL)
+embedder = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")  # fast, solid general embedding
+
+def ensure_collection():
+    # Determine vector size by embedding one token
+    dim = len(next(embedder.embed(["dimension_probe"])))
+    existing = [c.name for c in qdrant.get_collections().collections]
+    if MEMORY_COLLECTION not in existing:
+        qdrant.create_collection(
+            collection_name=MEMORY_COLLECTION,
+            vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
+        )
+
+@app.on_event("startup")
+def _startup():
+    ensure_collection()
+
+# ---- LLM endpoint (already working) ----
+class ChatReq(BaseModel):
+    provider: str = "vllm"        # "vllm" or "ollama"
+    model: str = "qwen2.5-coder"
+    prompt: str
+    temperature: float = 0.2
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+@app.post("/text/chat")
+async def chat(req: ChatReq):
+    if req.provider.lower() == "ollama":
+        async with httpx.AsyncClient(timeout=180) as client:
+            r = await client.post(f"{OLLAMA_URL}/api/generate", json={
+                "model": req.model,
+                "prompt": req.prompt,
+                "stream": False,
+                "options": {"temperature": req.temperature},
+            })
+            r.raise_for_status()
+            data = r.json()
+            return {"text": data.get("response","")}
+    else:
+        async with httpx.AsyncClient(timeout=180) as client:
+            r = await client.post(f"{VLLM_URL}/v1/chat/completions", json={
+                "model": req.model,
+                "messages":[{"role":"user","content":req.prompt}],
+                "temperature": req.temperature
+            })
+            r.raise_for_status()
+            data = r.json()
+            return {"text": data["choices"][0]["message"]["content"]}
+
+# ---- Memory API ----
+class MemoryUpsertReq(BaseModel):
+    text: str = Field(..., min_length=1)
+    tags: list[str] = Field(default_factory=list)
+    source: str | None = None
+
+class MemoryQueryReq(BaseModel):
+    query: str = Field(..., min_length=1)
+    top_k: int = 5
+
+@app.post("/memory/upsert")
+def memory_upsert(req: MemoryUpsertReq):
+    ensure_collection()
+    vec = list(next(embedder.embed([req.text])))
+    pid = str(uuid.uuid4())
+    payload = {
+        "text": req.text,
+        "tags": req.tags,
+        "source": req.source,
+        "ts": int(time.time()),
+    }
+    qdrant.upsert(
+        collection_name=MEMORY_COLLECTION,
+        points=[PointStruct(id=pid, vector=vec, payload=payload)],
+    )
+    return {"ok": True, "id": pid}
+
+@app.post("/memory/query")
+def memory_query(req: MemoryQueryReq):
+    ensure_collection()
+    qvec = list(next(embedder.embed([req.query])))
+    hits = _qdrant_query_points(qdrant, collection_name, query_vec, top_k)
+),
+        with_payload=True,
+    )
+    results = []
+    for h in hits:
+        pl = h.payload or {}
+        results.append({
+            "id": str(h.id),
+            "score": float(h.score),
+            "text": pl.get("text",""),
+            "tags": pl.get("tags", []),
+            "source": pl.get("source"),
+            "ts": pl.get("ts"),
+        })
+    return {"ok": True, "results": results}

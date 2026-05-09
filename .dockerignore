@@ -1,0 +1,45 @@
+# Build context excludes — keep images small and reproducible
+.git/
+.github/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Never bake secrets or env into images
+.env
+.env.*
+secrets/
+
+# Never bake bulky local state into images
+data/
+hf-cache/
+models/
+backups/
+_backups_*/
+.bootstrap/
+.bootstrap_backups/
+diag/
+archive/
+
+# Backups & legacy compose variants
+*.bak
+*.bak.*
+*.legacy.*
+*.DISABLED.*
+docker-compose.*.yml
+!docker-compose.yml
+compose.*.yml
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Documentation (not needed at build time)
+*.md
+docs/
+
+# Tests aren't shipped in images
+tests/
+bench/

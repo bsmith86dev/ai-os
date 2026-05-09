@@ -1,0 +1,84 @@
+# --- secrets / env ---
+.env
+.env.*
+!.env.example
+secrets/*.key
+secrets/*.pem
+secrets/*.jwt
+secrets/authelia*
+secrets/*.txt
+
+# --- model & data caches (large, regenerable, never commit) ---
+data/
+hf-cache/
+models/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# --- backups, archives, scratch ---
+_backups_*/
+backups/
+.bootstrap_backups/
+*.bak
+*.bak.*
+*.legacy.*
+*.DISABLED.*
+*.save
+*.zip
+*:Zone.Identifier
+# WSL maps the NTFS colon to a private-use Unicode codepoint (U+F03A), so the
+# `:Zone.Identifier` glob above misses files that came in over the SMB/9P bridge.
+# A broader suffix match catches both forms.
+*Zone.Identifier
+# Python build artifacts
+*.egg-info/
+
+# --- diagnostics ---
+diag/
+*.log
+
+# --- editor / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# --- generated runtime ---
+stop
+*.pid
+*.sock
+
+# --- node / web (LibreChat, future tray client) ---
+node_modules/
+dist/
+build/
+.next/
+
+# --- LFS / archives we don't want in git ---
+*.deb
+*.tar.gz
+
+# --- Traefik runtime state (contains Let's Encrypt account private key once populated) ---
+# Bootstrap: `touch traefik/acme.json && chmod 600 traefik/acme.json` before `docker compose up`.
+traefik/acme.json
+
+# --- vendored upstream repos with their own .git (treat as install-time fetches) ---
+# To restore: clone these from upstream into the repo root.
+#   git clone https://github.com/comfyanonymous/ComfyUI comfyui-src
+#   git clone https://github.com/ltdrdata/ComfyUI-Manager ComfyUI-Manager
+#   Memory_Ingestion is your own separate repo; check its remote.
+ComfyUI-Manager/
+comfyui-src/
+Memory_Ingestion/
+
+# --- untriaged: needs audit before committing ---
+# job-automation/ contains an 820 MB WebStorm-2025.3.2.exe installer plus many
+# version-variant scripts (job_automation_system_ats_v2..v6, *.ORIGINAL,
+# *.PRE_CANONICAL.bak). Triage in a follow-up: keep the canonical files,
+# delete the installer, fold useful pieces into ai_job_automation/.
+job-automation/

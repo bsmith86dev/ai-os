@@ -1,0 +1,20 @@
+http:
+  middlewares:
+    authelia-forwardauth:
+      forwardAuth:
+        address: "http://authelia:9091/api/verify?rd=https://auth.aios.local"
+        trustForwardHeader: true
+        authResponseHeaders:
+          - Remote-User
+          - Remote-Groups
+          - Remote-Name
+          - Remote-Email
+
+  routers:
+    # Traefik dashboard (protected)
+    traefik:
+      rule: "Host(`traefik.aios.local`)"
+      service: "api@internal"
+      entryPoints: ["web"]
+      middlewares: ["authelia-forwardauth"]
+

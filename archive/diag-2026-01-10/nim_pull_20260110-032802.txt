@@ -1,0 +1,180 @@
+latest: Pulling from nim/meta/llama-3.1-8b-instruct
+4f373b3ac86c: Pulling fs layer
+37bc66763b72: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+e5812c82268e: Pulling fs layer
+bbce5cdd773c: Pulling fs layer
+372169bd1136: Pulling fs layer
+5eb5b3ebfda7: Pulling fs layer
+394fdb54bfec: Pulling fs layer
+f6101f8da8cc: Pulling fs layer
+7378ab372a01: Pulling fs layer
+46af216581ac: Pulling fs layer
+7920c0bd8e1b: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+e154212df16c: Pulling fs layer
+ef5f10133228: Pulling fs layer
+b2d101066050: Pulling fs layer
+2dfd5018871d: Pulling fs layer
+a6b7d93af2ed: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+92cf1ef51140: Pulling fs layer
+7c489127e148: Pulling fs layer
+46cc90a6a609: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+0ac409395baf: Pulling fs layer
+e95d3fdb18fb: Pulling fs layer
+c8039c1ff587: Pulling fs layer
+f9090ee2fb43: Pulling fs layer
+a9deca99c7e0: Pulling fs layer
+f380bd1782ac: Pulling fs layer
+15232434985e: Pulling fs layer
+9120059693d6: Pulling fs layer
+ff0e7d6cf7ca: Pulling fs layer
+f269e8428035: Pulling fs layer
+a8b34e93552e: Pulling fs layer
+4bebf4352b75: Pulling fs layer
+c7c4b87e2755: Pulling fs layer
+0659006a68b1: Pulling fs layer
+717f23942ac3: Pulling fs layer
+53c7a02915de: Pulling fs layer
+b3918dfb34c8: Pulling fs layer
+297c6054d2a2: Pulling fs layer
+d750d2158ef0: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+6ae897c325ea: Pulling fs layer
+7a28bfdbdb2e: Pulling fs layer
+15c6af84d2b3: Pulling fs layer
+69902595ffbe: Pulling fs layer
+321ec1882ac4: Pulling fs layer
+7d34834fcce9: Pulling fs layer
+83946a30e9a2: Pulling fs layer
+1033fd3fdfa1: Pulling fs layer
+d42e52dd0cd2: Pulling fs layer
+3afd71296d43: Pulling fs layer
+9f26688bf06e: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+4b3ffd8ccb52: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+4f4fb700ef54: Pulling fs layer
+e6de6744a97b: Pulling fs layer
+43053614595d: Pulling fs layer
+6c8dc9024000: Pulling fs layer
+7bb1aabdbe11: Pulling fs layer
+4f4fb700ef54: Already exists
+f6101f8da8cc: Download complete
+7920c0bd8e1b: Download complete
+7378ab372a01: Download complete
+b2d101066050: Download complete
+394fdb54bfec: Download complete
+46af216581ac: Download complete
+372169bd1136: Download complete
+c8039c1ff587: Download complete
+9120059693d6: Download complete
+f9090ee2fb43: Download complete
+ef5f10133228: Download complete
+a6b7d93af2ed: Download complete
+f380bd1782ac: Download complete
+ff0e7d6cf7ca: Download complete
+69902595ffbe: Download complete
+9f26688bf06e: Download complete
+7a28bfdbdb2e: Download complete
+15c6af84d2b3: Download complete
+83946a30e9a2: Download complete
+92cf1ef51140: Download complete
+e95d3fdb18fb: Download complete
+15232434985e: Download complete
+3afd71296d43: Download complete
+b3918dfb34c8: Download complete
+297c6054d2a2: Download complete
+a8b34e93552e: Download complete
+321ec1882ac4: Download complete
+f269e8428035: Download complete
+4bebf4352b75: Download complete
+46cc90a6a609: Download complete
+d750d2158ef0: Download complete
+0659006a68b1: Download complete
+43053614595d: Download complete
+7d34834fcce9: Download complete
+717f23942ac3: Download complete
+6c8dc9024000: Download complete
+c7c4b87e2755: Download complete
+37bc66763b72: Download complete
+d42e52dd0cd2: Download complete
+1033fd3fdfa1: Download complete
+5eb5b3ebfda7: Download complete
+4f373b3ac86c: Download complete
+bbce5cdd773c: Download complete
+6ae897c325ea: Download complete
+a9deca99c7e0: Download complete
+4b3ffd8ccb52: Download complete
+4b3ffd8ccb52: Pull complete
+4f4fb700ef54: Pull complete
+d42e52dd0cd2: Pull complete
+4f373b3ac86c: Pull complete
+e154212df16c: Download complete
+e154212df16c: Pull complete
+e5812c82268e: Download complete
+53c7a02915de: Download complete
+2dfd5018871d: Download complete
+46cc90a6a609: Pull complete
+2dfd5018871d: Pull complete
+3afd71296d43: Pull complete
+717f23942ac3: Pull complete
+53c7a02915de: Pull complete
+5eb5b3ebfda7: Pull complete
+7920c0bd8e1b: Pull complete
+7378ab372a01: Pull complete
+b2d101066050: Pull complete
+e6de6744a97b: Download complete
+7bb1aabdbe11: Download complete
+7bb1aabdbe11: Pull complete
+c7c4b87e2755: Pull complete
+e6de6744a97b: Pull complete
+0ac409395baf: Download complete
+7c489127e148: Download complete
+7c489127e148: Pull complete
+0ac409395baf: Pull complete
+e5812c82268e: Pull complete
+f6101f8da8cc: Pull complete
+9f26688bf06e: Pull complete
+15232434985e: Pull complete
+372169bd1136: Pull complete
+ef5f10133228: Pull complete
+ff0e7d6cf7ca: Pull complete
+4bebf4352b75: Pull complete
+d750d2158ef0: Pull complete
+43053614595d: Pull complete
+1033fd3fdfa1: Pull complete
+7d34834fcce9: Pull complete
+f9090ee2fb43: Pull complete
+92cf1ef51140: Pull complete
+b3918dfb34c8: Pull complete
+0659006a68b1: Pull complete
+15c6af84d2b3: Pull complete
+bbce5cdd773c: Pull complete
+6ae897c325ea: Pull complete
+69902595ffbe: Pull complete
+6c8dc9024000: Pull complete
+37bc66763b72: Pull complete
+46af216581ac: Pull complete
+a6b7d93af2ed: Pull complete
+321ec1882ac4: Pull complete
+c8039c1ff587: Pull complete
+e95d3fdb18fb: Pull complete
+9120059693d6: Pull complete
+f380bd1782ac: Pull complete
+f269e8428035: Pull complete
+a9deca99c7e0: Pull complete
+394fdb54bfec: Pull complete
+83946a30e9a2: Pull complete
+297c6054d2a2: Pull complete
+a8b34e93552e: Pull complete
+7a28bfdbdb2e: Pull complete
+Digest: sha256:7883cc9041e7d306e180fa7c054888f0287804a4df341e2cffe988d60e9cfe4c
+Status: Downloaded newer image for nvcr.io/nim/meta/llama-3.1-8b-instruct:latest
+nvcr.io/nim/meta/llama-3.1-8b-instruct:latest

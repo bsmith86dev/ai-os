@@ -1,0 +1,13 @@
+This is a test file for the Personal Memory RAG system.
+Testing file ingestion workflow with sample content.
+
+Sample cybersecurity topics:
+- SIEM configuration and log analysis
+- Vulnerability scanning and remediation
+- Penetration testing methodologies
+- Cloud security architecture (AWS, Azure, GCP)
+- Network security monitoring
+- Incident response procedures
+- Security automation with Python
+
+This content will be chunked and embedded for semantic search.

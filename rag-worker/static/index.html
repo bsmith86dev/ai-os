@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Personal Memory Search</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            max-width: 900px;
+            margin: 40px auto;
+            padding: 20px;
+            background: #0a0e27;
+            color: #e0e0e0;
+        }
+        h1 { color: #4fc3f7; }
+        .search-box {
+            display: flex;
+            gap: 10px;
+            margin: 20px 0;
+        }
+        input {
+            flex: 1;
+            padding: 12px;
+            font-size: 16px;
+            border: 2px solid #4fc3f7;
+            background: #1a1f3a;
+            color: #e0e0e0;
+            border-radius: 4px;
+        }
+        button {
+            padding: 12px 24px;
+            background: #4fc3f7;
+            color: #0a0e27;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+            font-weight: bold;
+        }
+        button:hover { background: #29b6f6; }
+        .result {
+            background: #1a1f3a;
+            border-left: 4px solid #4fc3f7;
+            padding: 15px;
+            margin: 15px 0;
+            border-radius: 4px;
+        }
+        .score {
+            color: #4fc3f7;
+            font-weight: bold;
+        }
+        .source {
+            color: #81c784;
+            font-size: 14px;
+            margin-bottom: 8px;
+        }
+        .text {
+            line-height: 1.6;
+            color: #e0e0e0;
+        }
+        .stats {
+            background: #1a1f3a;
+            padding: 15px;
+            border-radius: 4px;
+            margin-bottom: 20px;
+            border: 1px solid #4fc3f7;
+        }
+    </style>
+</head>
+<body>
+    <h1>🧠 Personal Memory Search</h1>
+    
+    <div class="stats" id="stats">Loading stats...</div>
+    
+    <div class="search-box">
+        <input type="text" id="query" placeholder="Search your documents..." />
+        <button onclick="search()">Search</button>
+    </div>
+    
+    <div id="results"></div>
+    
+    <script>
+        // Load stats
+        fetch('/stats')
+            .then(r => r.json())
+            .then(data => {
+                document.getElementById('stats').innerHTML = 
+                    `📊 Collection: <strong>${data.collection}</strong> | ` +
+                    `Documents: <strong>${data.points_count}</strong> chunks indexed`;
+            });
+        
+        // Search function
+        function search() {
+            const query = document.getElementById('query').value;
+            if (!query) return;
+            
+            document.getElementById('results').innerHTML = '<p>Searching...</p>';
+            
+            fetch('/search', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({query: query, limit: 5})
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (data.results.length === 0) {
+                    document.getElementById('results').innerHTML = 
+                        '<p>No results found.</p>';
+                    return;
+                }
+                
+                let html = `<h3>Found ${data.results.length} results:</h3>`;
+                
+                data.results.forEach((result, i) => {
+                    html += `
+                        <div class="result">
+                            <div class="score">Score: ${result.score.toFixed(4)}</div>
+                            <div class="source">📄 ${result.source_name} (chunk ${result.chunk_index})</div>
+                            <div class="text">${result.text}</div>
+                        </div>
+                    `;
+                });
+                
+                document.getElementById('results').innerHTML = html;
+            })
+            .catch(err => {
+                document.getElementById('results').innerHTML = 
+                    '<p>Error: ' + err.message + '</p>';
+            });
+        }
+        
+        // Enter key to search
+        document.getElementById('query').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') search();
+        });
+    </script>
+</body>
+</html>

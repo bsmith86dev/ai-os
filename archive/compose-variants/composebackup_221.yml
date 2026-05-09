@@ -1,0 +1,261 @@
+services:
+  # --- UTILITY LAYER ---
+  nginx:
+    image: nginx:latest
+    container_name: ai-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./site:/usr/share/nginx/html:ro
+    depends_on:
+      - openwebui
+      - n8n
+      - portainer
+      - qdrant
+      - stt-whisper
+      - comfyui
+    networks:
+      - ai-network
+
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: ai-portainer
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+    ports:
+      - "9000:9000"
+      - "9443:9443"
+      # moved off 8000 to avoid clashes with LLM servers / reverse proxies
+      - "8001:8000"
+    networks:
+      - ai-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: ai-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    networks:
+      - ai-network
+
+  authelia:
+    image: authelia/authelia:latest
+    container_name: ai-authelia
+    restart: unless-stopped
+    depends_on:
+      - redis
+    volumes:
+      - ./data/authelia:/config
+    ports:
+      - "9091:9091"
+    networks:
+      - ai-network
+
+  # --- AI RUNTIMES ---
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ai-ollama
+    restart: unless-stopped
+    ports:
+      - "11435:11434"
+    environment:
+      - CUDA_VISIBLE_DEVICES=-1
+    volumes:
+      - ./data/ollama:/root/.ollama
+    networks:
+      - ai-network
+
+ # vllm:
+ #   image: vllm/vllm-openai:latest
+ #   container_name: ai-vllm
+ #   restart: unless-stopped
+ #   shm_size: 16gb
+ #   environment:
+ #     - NVIDIA_VISIBLE_DEVICES=all
+ #     - NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics
+ #   deploy:
+ #     resources:
+ #       reservations:
+ #         devices:
+ #           - driver: nvidia
+ #             count: 1
+ #             capabilities: [gpu]
+ #   command: >
+ #     --model Qwen/Qwen2.5-Coder-7B-Instruct
+#      --served-model-name qwen2.5-coder
+#      --gpu-memory-utilization 0.55
+#      --max-model-len 8192
+#      --host 0.0.0.0
+#      --port 8000
+#    volumes:
+#      - ./models:/models
+#      - ./data/vllm:/root/.cache
+#    ports:
+#     - "8002:8000"
+#    networks:
+#      - ai-network
+
+  # --- MULTIMODAL ---
+  stt-whisper:
+    image: onerahmet/openai-whisper-asr-webservice:latest
+    container_name: ai-stt
+    restart: unless-stopped
+    environment:
+      - CUDA_VISIBLE_DEVICES=-1
+      - ASR_MODEL=small
+    volumes:
+      - ./data/whisper:/root/.cache
+    ports:
+      - "9001:9000"
+    networks:
+      - ai-network
+
+  tts-piper:
+    image: rhasspy/wyoming-piper:latest
+    container_name: ai-tts
+    restart: unless-stopped
+    volumes:
+      - ./data/piper:/data
+    command: --voice en_US-lessac-medium
+    ports:
+      - "10400:10400"
+    networks:
+      - ai-network
+
+  comfyui:
+    image: comfyui-local:cuda12
+    container_name: ai-comfyui
+    restart: unless-stopped
+
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
+
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+    volumes:
+      - ./data/comfyui:/comfyui
+
+
+    networks:
+      - ai-network
+
+  # --- MEMORY ---
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: ai-qdrant
+    restart: unless-stopped
+    volumes:
+      - ./data/qdrant:/qdrant/storage
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    networks:
+      - ai-network
+
+  # --- DATABASE / AUTOMATION ---
+  postgres:
+    image: postgres:16
+    container_name: ai-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=n8n
+      - POSTGRES_USER=n8n
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - ai-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U n8n -d n8n"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: ai-n8n
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_DATABASE=n8n
+      - DB_POSTGRESDB_USER=n8n
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+      - N8N_HOST=n8n.blerdmh.com
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=https
+    ports:
+      - "5678:5678"
+    volumes:
+      - ./data/n8n:/home/node/.n8n
+      - ./rag:/home/node/.n8n-files
+    networks:
+      - ai-network
+
+  openwebui:
+    # CPU is fine; OpenWebUI doesn’t need GPU if it calls vLLM/Ollama
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: ai-openwebui
+    restart: unless-stopped
+    volumes:
+      - open-webui:/app/backend/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      # vLLM OpenAI-compatible endpoint + Ollama
+      - ENABLE_RAG_WEB_SEARCH=true
+      - ENABLE_RAG_HYBRID_SEARCH=true
+      - RAG_EMBEDDING_MODEL=nomic-ai/nomic-embed-text-v1.5
+      - VECTOR_DB=qdrant
+      - QDRANT_URI=http://qdrant:6333
+      - OPENAI_API_BASE_URL=http://vllm:8000/v1
+      - OLLAMA_BASE_URL=http://ai-ollama:11434
+    ports:
+      - "3000:8080"
+    networks:
+      - ai-network
+
+  ai-rag-worker:
+    build: ./rag-worker
+    container_name: ai-rag-worker
+    restart: unless-stopped
+    environment:
+      - QDRANT_URL=http://qdrant:6333
+      - QDRANT_COLLECTION=docs
+      - EMBED_MODEL=nomic-ai/nomic-embed-text-v1.5
+      - RAG_ROOT=/rag
+      - CHUNK_SIZE=1000
+      - CHUNK_OVERLAP=150
+    depends_on:
+      - qdrant
+    ports:
+      - "9101:9001"
+    volumes:
+      - ./rag:/rag
+    networks:
+      - ai-network
+
+networks:
+  ai-network:
+    driver: bridge
+
+volumes:
+  portainer_data:
+  open-webui:

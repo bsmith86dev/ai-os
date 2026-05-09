@@ -1,0 +1,160 @@
+# ai-os Architecture
+
+## Overview
+
+A local-first AI OS layered as: **edge clients** → **gateway / API** → **agent runtime** → **model services** → **state stores**. All heavy compute is on a single RTX 5090 GPU under WSL2; a Windows-side companion handles audio I/O and global hotword.
+
+## Current state (snapshot)
+
+```
+                     ┌──────────────────────┐
+   Browser ──────────┤  LibreChat (3080)    │
+                     └──────────┬───────────┘
+                                │
+                     ┌──────────▼─────────────────────┐
+                     │  ai-orchestrator (8001)        │
+                     │  • FastAPI router              │
+                     │  • GPUTrafficController        │
+                     │     evicts ai-comfyui          │
+                     └─┬────────────┬───────────┬─────┘
+                       │            │           │
+              ┌────────▼──┐  ┌──────▼────┐  ┌───▼────────┐
+              │ ollama    │  │ ai-vision │  │ ai-comfyui │
+              │ (11434)   │  │ vLLM      │  │ (profile)  │
+              │ Qwen2.5-* │  │ Qwen2.5-VL│  │ SD/Flux    │
+              └────┬──────┘  └───────────┘  └────────────┘
+                   │ all three claim `gpus: all` ⚠
+                   │
+              ┌────▼──────┐                ┌────────────────┐
+              │  qdrant   │                │ n8n + postgres │
+              │  (6333)   │                │ + redis        │
+              └───────────┘                └────────────────┘
+
+DORMANT (in source, not in compose):
+   router/  (15+ backups; superseded by orchestrator)
+   rag-worker/  (not wired)
+   Memory_Ingestion/  (separate git repo)
+   traefik/  (only acme.json present; nginx is active proxy)
+```
+
+### Known issues
+
+| Area | Issue | Phase to fix |
+|---|---|---|
+| GPU | ollama ↔ ai-vision contention not solved by current controller (only comfyui is evicted) | 2 |
+| Compose | 5+ legacy variants (`.bak`, `.legacy.nim`, `.DISABLED`, `.locked`, `.elite`) at root | 1 |
+| Secrets | `.env` is tracked; LibreChat JWT hard-coded in compose | 1 (move), 6 (rotate to sops) |
+| Build | ComfyUI Dockerfile pinned to cu121 — incompatible with RTX 5090 (sm_120 needs cu128) | 2 |
+| RAG | Qdrant collection created but no ingestion path; rag-worker exists but isn't run | 4 |
+| Voice | No STT, no TTS, no audio loop | 3 |
+| Agents | No framework; n8n is the only orchestration | 4 |
+| Observability | No metrics, no logs aggregation | 7 (optional profile) |
+| Code-side | router/ has 15+ backups indicating instability; superseded but not removed | 1 (archive) |
+
+## Target state
+
+```
+                  ┌─────────────────────────────────────────────────────┐
+                  │  Windows tray companion (Phase 3+)                  │
+                  │  - hotword (Porcupine / openWakeWord)               │
+                  │  - mic capture → WS to STT                          │
+                  │  - speaker playback ← WS from TTS                   │
+                  └──────────────┬──────────────────────────────────────┘
+                                 │ localhost:WS
+                                 ▼
+┌────────────────────────────────────────────────────────────────────────┐
+│ WSL2 / Docker Compose                                                  │
+│                                                                        │
+│  Traefik (80/443) ─── certs (Phase 6) ─── auth (Authelia)              │
+│      │                                                                 │
+│      ├─→ LibreChat (UI)                                                │
+│      ├─→ orchestrator/api (FastAPI)  ──┬──→ LiteLLM ──┬─→ Ollama       │
+│      │      │ pydantic-ai agents       │              ├─→ vLLM (LLM)   │
+│      │      │ tool registry            │              └─→ llama.cpp    │
+│      │      │ permissions/audit        │                               │
+│      │      └─ GPU traffic controller ─┴─→ vLLM (Qwen2.5-VL)           │
+│      │                                  └─→ ComfyUI (gen, profile)    │
+│      ├─→ STT  (faster-whisper)                                         │
+│      ├─→ TTS  (Kokoro / XTTS, consent-gated)                           │
+│      ├─→ detect (Florence-2)                                           │
+│      ├─→ rag-worker (ingest) ─── Qdrant + SQLite + JSONL               │
+│      ├─→ n8n (low-code workflows)                                      │
+│      └─→ Prometheus + Grafana + Loki (optional profile)                │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+## Module table
+
+| Module | Purpose | Status | Phase |
+|---|---|---|---|
+| `orchestrator/` | FastAPI gateway, GPU controller, agent host | live | maintained |
+| `compose/` | Split compose files by concern (`base`, `gpu`, `voice`, `observability`) | new | 2 |
+| `services/stt/` | faster-whisper streaming STT | new | 3 |
+| `services/tts/` | Kokoro (default) + XTTS (consent-gated) | new | 3 |
+| `services/detect/` | Florence-2 grounded detection | new | 5 |
+| `services/rag-worker/` | move existing `rag-worker/` here, wire to compose | move | 4 |
+| `clients/windows-tray/` | Audio I/O + hotword + tray menu | new | 3 |
+| `memory/` | SQLite episodic + JSONL events + Qdrant wrappers | new | 4 |
+| `safety/` | Provenance/C2PA, consent gating, redteam fixtures | new | 5, 7 |
+| `infra/ansible/` | Host preflight, NVIDIA driver, Docker, WSL config | new | 6 |
+| `bench/` | Latency / throughput / quality suites | new | 7 |
+| `archive/` | Quarantined cruft (legacy compose, fix-* scripts, diag logs) | new | 1 |
+
+## GPU allocation strategy
+
+- **Default** (idle): no model resident.
+- **Chat** (LLM only): Ollama up; vLLM-VL parked; ComfyUI parked.
+- **Vision** (multimodal): vLLM-VL up; Ollama parked; ComfyUI parked.
+- **Generation** (image/video/audio): ComfyUI up; LLM and VL parked.
+- **Voice**: STT + TTS are tiny (≤2 GB each) and stay resident alongside any of the above.
+
+The orchestrator's `gpu_controller.py` is the only component that calls `docker stop/start`. Phase 2 extends it to handle Ollama ↔ vLLM-LLM swaps; today it only manages ComfyUI.
+
+## API surface (target)
+
+All HTTP, OpenAI-compatible where possible:
+
+```
+POST  /v1/chat/completions          (LiteLLM-routed)
+POST  /v1/embeddings                (bge-m3)
+POST  /v1/audio/transcriptions      (Whisper-compat)
+POST  /v1/audio/speech              (TTS, OpenAI-style)
+POST  /v1/images/generations        (ComfyUI tool wrapper)
+POST  /v1/detect                    (Florence-2)
+POST  /v1/rag/ingest                (PDF, DOCX, txt, URL)
+POST  /v1/rag/query
+POST  /v1/agents/{name}/run
+GET   /healthz, /readyz, /v1/models
+```
+
+## Data layout
+
+```
+data/                  # all runtime state (git-ignored)
+├── postgres/
+├── qdrant/            # vector memory
+├── n8n/               # workflow defs + creds
+├── librechat/         # mongo dump + chat history
+├── ollama/            # ollama models
+├── comfyui/           # ComfyUI workflows + outputs
+├── stt/               # whisper cache
+├── tts/               # voice models (consented voices only)
+└── memory/            # SQLite episodic + JSONL events (Phase 4)
+
+hf-cache/              # Hugging Face download cache (git-ignored, ~92 GB)
+models/                # large local weights (git-ignored, ~15 GB)
+```
+
+## Safety architecture
+
+- **Authn / authz** at Traefik (Authelia) for any externally-exposed endpoint.
+- **Per-tool capability gates** in `orchestrator/permissions.py`: each tool declares an allowlist (paths, hosts, commands).
+- **Consent tokens** for voice/face cloning are signed JSON files under `secrets/consent/`, with subject ID + scope + expiry.
+- **Provenance**: every generated media file leaves the local FS only with a C2PA manifest attached.
+- **Audit log**: all agent runs append to `data/memory/audit.jsonl` with prompt hash, tools used, outputs.
+
+## Observability (Phase 7, optional profile)
+
+- **Prometheus** scrapes `/metrics` from orchestrator, LiteLLM, vLLM, Qdrant.
+- **Loki** ingests container logs via Promtail.
+- **Grafana** dashboards: GPU utilization, model load times, agent latency, token throughput.

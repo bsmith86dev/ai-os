@@ -1,0 +1,8 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pypdf==6.6.0
+langchain-text-splitters==0.3.5
+qdrant-client==1.13.2
+python-multipart==0.0.20
+sentence-transformers==3.3.1
+einops

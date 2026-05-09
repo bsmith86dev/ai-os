@@ -1,0 +1,280 @@
+name: ai-os
+services:
+  comfyui:
+    container_name: ai-comfyui
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      NVIDIA_VISIBLE_DEVICES: all
+    gpus:
+      - count: -1
+    image: ashleykza/comfyui:latest
+    networks:
+      default: null
+    ports:
+      - mode: ingress
+        target: 3000
+        published: "8188"
+        protocol: tcp
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /home/workbench/ai-os/data/comfyui
+        target: /workspace
+        bind:
+          create_host_path: true
+  n8n:
+    container_name: ai-n8n
+    depends_on:
+      postgres:
+        condition: service_started
+        required: true
+    environment:
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_HOST: ai-postgres
+      DB_POSTGRESDB_PASSWORD: NoLab!Iplumbd2026
+      DB_POSTGRESDB_PORT: "5432"
+      DB_POSTGRESDB_USER: n8n
+      DB_TYPE: postgresdb
+      N8N_BASIC_AUTH_ACTIVE: "true"
+      N8N_BASIC_AUTH_PASSWORD: NoLab!Iplumbd2026
+      N8N_BASIC_AUTH_USER: n8n
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_ENCRYPTION_KEY: r6LLF1I5u1aSh713TniTPb1Fu-bZ6ITtx7A0jbGV3KoZ_sSx9TEnnG95WY0USDeJ
+      N8N_PERSONALIZATION_ENABLED: "false"
+      TZ: America/Chicago
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U n8n -d n8n
+      timeout: 5s
+      interval: 10s
+      retries: 10
+    image: n8nio/n8n:latest
+    networks:
+      ai-network: null
+    ports:
+      - mode: ingress
+        target: 5678
+        published: "5678"
+        protocol: tcp
+    restart: unless-stopped
+  ollama:
+    container_name: ai-ollama
+    image: ollama/ollama:latest
+    networks:
+      ai-network: null
+    ports:
+      - mode: ingress
+        target: 11434
+        published: "11435"
+        protocol: tcp
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /home/workbench/ai-os/data/ollama
+        target: /root/.ollama
+        bind:
+          create_host_path: true
+  openwebui:
+    container_name: ai-openwebui
+    depends_on:
+      ollama:
+        condition: service_started
+        required: true
+      vllm:
+        condition: service_started
+        required: true
+    environment:
+      OLLAMA_BASE_URL: http://ollama:11434
+      OPENAI_API_BASE_URL: http://vllm:8010/v1
+      OPENAI_API_KEY: local
+    image: ghcr.io/open-webui/open-webui:main
+    networks:
+      ai-network: null
+    ports:
+      - mode: ingress
+        target: 8080
+        published: "3000"
+        protocol: tcp
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /home/workbench/ai-os/data/openwebui
+        target: /app/backend/data
+        bind:
+          create_host_path: true
+  postgres:
+    container_name: ai-postgres
+    environment:
+      POSTGRES_DB: n8n
+      POSTGRES_PASSWORD: NoLab!Iplumbd2026
+      POSTGRES_USER: n8n
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U n8n -d n8n
+      timeout: 5s
+      interval: 10s
+      retries: 10
+    image: postgres:16
+    networks:
+      ai-network: null
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /home/workbench/ai-os/data/postgres
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: true
+  qdrant:
+    container_name: ai-qdrant
+    image: qdrant/qdrant:latest
+    networks:
+      ai-network: null
+    ports:
+      - mode: ingress
+        target: 6333
+        published: "6333"
+        protocol: tcp
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /home/workbench/ai-os/data/qdrant
+        target: /qdrant/storage
+        bind:
+          create_host_path: true
+  router:
+    build:
+      context: /home/workbench/ai-os/router
+      dockerfile: Dockerfile
+    container_name: ai-router
+    depends_on:
+      qdrant:
+        condition: service_started
+        required: true
+      vllm:
+        condition: service_started
+        required: true
+    environment:
+      EMBEDDING_DIM: "384"
+      QDRANT_COLLECTION: memories_384
+      QDRANT_URL: http://qdrant:6333
+      VLLM_URL: http://vllm:8000
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - -fsS
+        - http://localhost:8010/health
+      timeout: 3s
+      interval: 10s
+      retries: 12
+    image: ai-os-router:phase4
+    networks:
+      ai-network: null
+    ports:
+      - mode: ingress
+        target: 8010
+        published: "8010"
+        protocol: tcp
+    restart: unless-stopped
+  stt-whisper:
+    container_name: ai-stt
+    environment:
+      ASR_ENGINE: openai_whisper
+      ASR_MODEL: small
+    image: onerahmet/openai-whisper-asr-webservice:latest
+    networks:
+      ai-network: null
+    ports:
+      - mode: ingress
+        target: 9000
+        published: "8001"
+        protocol: tcp
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /home/workbench/ai-os/data/whisper
+        target: /root/.cache
+        bind:
+          create_host_path: true
+      - type: bind
+        source: /home/workbench/ai-os/data/shared
+        target: /data/shared
+        bind:
+          create_host_path: true
+  tts-piper:
+    command:
+      - --voice
+      - en_US-lessac-medium
+    container_name: ai-tts
+    image: rhasspy/wyoming-piper:latest
+    networks:
+      ai-network: null
+    ports:
+      - mode: ingress
+        target: 10200
+        published: "10200"
+        protocol: tcp
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /home/workbench/ai-os/data/piper
+        target: /data
+        bind:
+          create_host_path: true
+  vllm:
+    command:
+      - --model
+      - /models/Qwen2.5-Coder-7B-Instruct
+      - --served-model-name
+      - qwen2.5-coder
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --dtype
+      - auto
+      - --max-model-len
+      - "8192"
+    container_name: ai-vllm
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities:
+                - gpu
+              driver: nvidia
+              count: 1
+    environment:
+      HF_HOME: /root/.cache/huggingface
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      NVIDIA_VISIBLE_DEVICES: all
+      TRANSFORMERS_CACHE: /root/.cache/huggingface
+    image: vllm/vllm-openai:latest
+    ipc: host
+    networks:
+      ai-network: null
+    ports:
+      - mode: ingress
+        target: 8000
+        published: "8000"
+        protocol: tcp
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /home/workbench/ai-os/models
+        target: /models
+        bind:
+          create_host_path: true
+      - type: bind
+        source: /home/workbench/ai-os/data/vllm
+        target: /root/.cache
+        bind:
+          create_host_path: true
+networks:
+  ai-network:
+    name: ai-os_ai-network
+    driver: bridge
+  default:
+    name: ai-os_default

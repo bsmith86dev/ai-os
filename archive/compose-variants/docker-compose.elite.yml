@@ -1,0 +1,119 @@
+services:
+  # 1) Local gateway/router (OpenAI-compatible)
+  litellm:
+    image: ghcr.io/berriai/litellm:main
+    container_name: ai-litellm
+    restart: unless-stopped
+    entrypoint: ["litellm"]
+    command:
+      - --config
+      - /app/config.yaml
+      - --host
+      - 0.0.0.0
+      - --port
+      - "4000"
+    volumes:
+      - ./litellm.config.yaml:/app/config.yaml
+    ports:
+      - "4000:4000"
+    networks:
+      - ai-network
+
+
+  # 2) vLLM for big reasoning (GPU)
+  vllm-reasoning:
+    image: vllm/vllm-openai:latest
+    container_name: ai-vllm-reasoning
+    restart: unless-stopped
+    profiles: ["resume"]
+    shm_size: "16gb"
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - VLLM_LOGGING_LEVEL=WARNING
+    entrypoint: ["vllm"]
+    command:
+      - serve
+      - ${VLLM_REASONING_MODEL}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --gpu-memory-utilization
+      - ${VLLM_GPU_UTIL}
+      - --max-model-len
+      - ${VLLM_MAX_LEN}
+      - --dtype
+      - ${VLLM_DTYPE}
+      - --kv-cache-dtype
+      - ${VLLM_CACHE}
+      - --enforce-eager
+      - --disable-log-requests
+      - --tensor-parallel-size
+      - "1"
+
+    ports:
+      - "8002:8000"
+    volumes:
+      - ${HF_HOME:-./hf-cache}:/root/.cache/huggingface
+    networks:
+      - ai-network
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: [gpu]
+
+  # 3) Text Embeddings Inference (fast embeddings)
+  tei-embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:latest
+    container_name: ai-tei-embeddings
+    restart: unless-stopped
+    profiles: ["resume"]
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+    command: >
+      --model-id ${EMBED_MODEL:-BAAI/bge-large-en-v1.5}
+      --port 8080
+    ports:
+      - "9201:8080"
+    volumes:
+      - ${HF_HOME:-./hf-cache}:/data
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+
+    networks:
+      - ai-network
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: [gpu]
+
+  # 4) Reranker (for best JD→bullet matching)
+  tei-reranker:
+    image: ghcr.io/huggingface/text-embeddings-inference:latest
+    container_name: ai-tei-reranker
+    restart: unless-stopped
+    profiles: ["resume"]
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+    command: >
+      --model-id ${RERANK_MODEL:-BAAI/bge-reranker-large}
+      --port 8080
+    ports:
+      - "9102:8080"
+    dns:
+      - 8.8.8.8
+      - 1.1.1.1
+
+    volumes:
+      - ${HF_HOME:-./hf-cache}:/data
+    networks:
+      - ai-network
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: [gpu]
+

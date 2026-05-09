@@ -1,0 +1,8 @@
+{
+  "job_id": "sample_job_001",
+  "title": "Incident Response Analyst",
+  "company": "ExampleCo",
+  "location": "Remote",
+  "description": "Incident response analyst with SIEM (Splunk), threat detection, AWS, Python, playbooks, and NIST experience.",
+  "url": "https://example.com/job"
+}

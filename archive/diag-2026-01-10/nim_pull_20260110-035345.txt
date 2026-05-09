@@ -1,0 +1,4 @@
+latest: Pulling from nim/meta/llama-3.1-8b-instruct
+Digest: sha256:7883cc9041e7d306e180fa7c054888f0287804a4df341e2cffe988d60e9cfe4c
+Status: Image is up to date for nvcr.io/nim/meta/llama-3.1-8b-instruct:latest
+nvcr.io/nim/meta/llama-3.1-8b-instruct:latest

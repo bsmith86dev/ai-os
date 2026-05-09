@@ -1,0 +1,115 @@
+{
+  "meta": {
+    "owner": "Brandon Smith",
+    "last_updated": "YYYY-MM-DD",
+    "version": "1.0",
+    "rules": {
+      "max_pages": 2,
+      "no_first_person": true,
+      "no_emojis": true,
+      "no_filler_adjectives": true,
+      "no_em_dashes": true,
+      "plain_text_only": true
+    }
+  },
+  "contact": {
+    "name": "Brandon Smith",
+    "location": "Lantana, TX, US",
+    "email": "bsmith86.dev@gmail.com",
+    "phone": "XXX-XXX-XXXX",
+    "linkedin": "https://linkedin.com/in/brandon-smith-403b5b225/",
+    "github": "https://github.com/bsmith86dev"
+  },
+  "summary": [
+    "Cybersecurity professional with experience in SOC operations, incident response, and cloud security.",
+    "Background includes SIEM monitoring, automation, and secure cloud-native application development."
+  ],
+  "skills": {
+    "security": [
+      "Incident Response",
+      "SIEM (Splunk, Azure Sentinel)",
+      "Threat Detection",
+      "Vulnerability Assessment",
+      "Penetration Testing"
+    ],
+    "cloud_devops": [
+      "AWS",
+      "Azure",
+      "Google Cloud Platform",
+      "Docker",
+      "Kubernetes",
+      "CI/CD"
+    ],
+    "programming": [
+      "Python",
+      "PowerShell",
+      "Bash",
+      "JavaScript"
+    ],
+    "tools": [
+      "Git",
+      "Jenkins",
+      "Splunk SOAR",
+      "Wazuh"
+    ]
+  },
+  "experience": [
+    {
+      "role": "Cyber Security Engineer",
+      "organization": "Marriott International (Gaylord Texan)",
+      "location": "TX, US",
+      "start_date": "YYYY-MM",
+      "end_date": "YYYY-MM",
+      "bullets": [
+        "Monitored security events and alerts using SIEM platforms to identify and respond to incidents.",
+        "Performed incident response triage and escalation following documented procedures.",
+        "Automated security tasks to reduce manual effort and improve response time."
+      ],
+      "keywords": [
+        "incident response",
+        "SIEM",
+        "automation",
+        "threat detection"
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "name": "Automated Security Monitoring System",
+      "description": [
+        "Designed and deployed a security monitoring system using SIEM and SOAR tools.",
+        "Integrated third-party APIs for automated alert enrichment and response."
+      ],
+      "keywords": [
+        "SIEM",
+        "SOAR",
+        "automation"
+      ]
+    }
+  ],
+  "education": [
+    {
+      "institution": "Per Scholas",
+      "degree": "Software Engineering",
+      "location": "Remote",
+      "completion_year": "YYYY"
+    }
+  ],
+  "certifications": [
+    {
+      "name": "CompTIA Security+",
+      "issuer": "CompTIA",
+      "year": "YYYY"
+    },
+    {
+      "name": "AWS Certified Developer \u2013 Associate",
+      "issuer": "Amazon Web Services",
+      "year": "YYYY"
+    },
+    {
+      "name": "ISC2 Certified in Cybersecurity (CC)",
+      "issuer": "ISC2",
+      "year": "YYYY"
+    }
+  ]
+}

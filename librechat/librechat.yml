@@ -1,0 +1,20 @@
+version: 1.3.4
+
+interface:
+  privacyPolicy:
+    externalUrl: ""
+    openNewTab: true
+
+endpoints:
+  custom:
+    - name: Orchestrator
+      baseURL: http://ai-orchestrator:8000/v1
+      apiKey: dummy
+      models:
+        default: ["deepseek-elite"]
+        fetch: false
+      titleConvo: true
+      titleModel: deepseek-elite
+      summarize: false
+      summaryModel: deepseek-elite
+      forcePrompt: false

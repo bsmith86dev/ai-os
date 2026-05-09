@@ -1,0 +1,84 @@
+services:
+  openwebui:
+    networks:
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.openwebui.rule: Host(`openwebui.localhost`)
+      traefik.http.routers.openwebui.entrypoints: web
+      traefik.http.services.openwebui.loadbalancer.server.port: "8080"
+      # protect via authelia
+      traefik.http.routers.openwebui.middlewares: authelia@docker
+
+  n8n:
+    networks:
+      - proxy
+    # Replace the bad healthcheck (pg_isready inside n8n container) with an HTTP check.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e "require('http').get('http://127.0.0.1:5678',r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))"
+      timeout: 5s
+      interval: 15s
+      retries: 20
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.n8n.rule: Host(`n8n.localhost`)
+      traefik.http.routers.n8n.entrypoints: web
+      traefik.http.services.n8n.loadbalancer.server.port: "5678"
+      traefik.http.routers.n8n.middlewares: authelia@docker
+
+  comfyui:
+    networks:
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.comfyui.rule: Host(`comfyui.localhost`)
+      traefik.http.routers.comfyui.entrypoints: web
+      traefik.http.services.comfyui.loadbalancer.server.port: "3001"
+      traefik.http.routers.comfyui.middlewares: authelia@docker
+
+  router:
+    networks:
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.router.rule: Host(`router.localhost`)
+      traefik.http.routers.router.entrypoints: web
+      traefik.http.services.router.loadbalancer.server.port: "8010"
+      traefik.http.routers.router.middlewares: authelia@docker
+
+  stt-whisper:
+    networks:
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.stt.rule: Host(`stt.localhost`)
+      traefik.http.routers.stt.entrypoints: web
+      traefik.http.services.stt.loadbalancer.server.port: "9000"
+      traefik.http.routers.stt.middlewares: authelia@docker
+
+  tts-piper:
+    networks:
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.tts.rule: Host(`tts.localhost`)
+      traefik.http.routers.tts.entrypoints: web
+      traefik.http.services.tts.loadbalancer.server.port: "10200"
+      traefik.http.routers.tts.middlewares: authelia@docker
+
+  qdrant:
+    networks:
+      - proxy
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.qdrant.rule: Host(`qdrant.localhost`)
+      traefik.http.routers.qdrant.entrypoints: web
+      traefik.http.services.qdrant.loadbalancer.server.port: "6333"
+      traefik.http.routers.qdrant.middlewares: authelia@docker
+
+networks:
+  proxy:
+    external: true
+    name: ai-proxy
