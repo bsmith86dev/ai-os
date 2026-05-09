@@ -17,6 +17,8 @@ include:
     project_directory: .
   - path: compose/gpu.yml
     project_directory: .
+  - path: compose/voice.yml
+    project_directory: .
 
 # Observability is intentionally NOT in the include chain.
 # Compose evaluates `${...:?error}` interpolations eagerly even for

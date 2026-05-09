@@ -1,0 +1,33 @@
+# Voice I/O services. STT first; TTS will join in a follow-up commit.
+#
+# The faster-whisper service uses ~2-3 GB VRAM at large-v3, so it does
+# NOT need to compete with ollama/vllm via the GPU controller. It can
+# stay resident alongside whichever LLM is loaded.
+
+services:
+
+  ai-stt:
+    build: services/stt
+    container_name: ai-stt
+    restart: unless-stopped
+    gpus: all
+    ports:
+      - "127.0.0.1:8003:8000"
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-large-v3}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cuda}
+      WHISPER_COMPUTE: ${WHISPER_COMPUTE:-float16}
+      HF_HOME: /cache
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    volumes:
+      # Reuse the project-wide HF cache so model weights download once.
+      - ./hf-cache:/cache
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    networks:
+      - ai-network
