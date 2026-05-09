@@ -241,10 +241,11 @@ services:
       - HOST=0.0.0.0
       - PORT=3080
       - MONGO_URI=mongodb://librechat-mongo:27017/LibreChat
-      - JWT_SECRET=fe40e9ce4c124835c82e675a7ec7fbd73dc5e8ae02fe5bd7daec20c9f8b0902d7ae7632b4a68bcb6d32926b7a0881c8b17808265467341cb62d9a41240d85ad1
-      - ALLOW_REGISTRATION=true
-      - JWT_REFRESH_SECRET=fe40e9ce4c124835c82e675a7ec7fbd73dc5e8ae02fe5bd7daec20c9f8b0902d7ae7632b4a68bcb6d32926b7a0881c8b17808265467341cb62d9a41240d85ad1
-      - ADMIN_EMAIL=bsmith86.mlt@gmail.com
+      # Phase-2 hygiene: secrets externalized to .env (see .env.example).
+      - JWT_SECRET=${LIBRECHAT_JWT_SECRET:?LIBRECHAT_JWT_SECRET must be set in .env}
+      - JWT_REFRESH_SECRET=${LIBRECHAT_JWT_REFRESH_SECRET:?LIBRECHAT_JWT_REFRESH_SECRET must be set in .env}
+      - ALLOW_REGISTRATION=${LIBRECHAT_ALLOW_REGISTRATION:-true}
+      - ADMIN_EMAIL=${LIBRECHAT_ADMIN_EMAIL:-admin@local}
    # volumes:
    #  - ./librechat/librechat.yaml:/app/librechat.yaml
     depends_on:
