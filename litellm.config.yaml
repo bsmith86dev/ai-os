@@ -1,25 +1,41 @@
+# LiteLLM gateway configuration for ai-os.
+# Models declared here are reachable as `<model_name>` via the OpenAI-compatible
+# /v1/chat/completions endpoint at http://ai-litellm:4000 (internal) or
+# http://127.0.0.1:4000 (host loopback only).
+
 model_list:
-  - model_name: reasoning
+  # ----- Local LLMs via Ollama -----
+  - model_name: local-llm
     litellm_params:
-      model: ollama/deepseek-r1:32b
+      model: ollama/qwen2.5:14b
       api_base: http://ai-ollama:11434
-      api_key: local
 
-  - model_name: draft
+  - model_name: local-coder
     litellm_params:
-      model: ollama/qwen2.5:14b-instruct
+      model: ollama/qwen2.5-coder:7b
       api_base: http://ai-ollama:11434
-      api_key: local
 
+  # ----- Local vision via vLLM (OpenAI-compatible) -----
+  - model_name: local-vision
+    litellm_params:
+      model: openai/Qwen/Qwen2.5-VL-7B-Instruct
+      api_base: http://ai-vision:8000/v1
+      api_key: dummy   # vLLM ignores; LiteLLM requires a non-empty value
+
+  # ----- Optional cloud passthrough (only when keys are set in .env) -----
   - model_name: openai-pro
     litellm_params:
       model: gpt-4o
-      api_key: ${OPENAI_API_KEY}
+      api_key: os.environ/OPENAI_API_KEY
 
   - model_name: claude-pro
     litellm_params:
-      model: claude-3-sonnet-20240229
-      api_key: ${ANTHROPIC_API_KEY}
+      model: anthropic/claude-3-5-sonnet-latest
+      api_key: os.environ/ANTHROPIC_API_KEY
 
 litellm_settings:
-  drop_params: true
+  drop_params: true   # silently drop unsupported params instead of erroring
+  num_retries: 0      # the orchestrator handles retries; don't double-retry
+
+# Master key is read from the LITELLM_MASTER_KEY env var injected by compose.
+# Leave that env empty to disable auth (internal network only).

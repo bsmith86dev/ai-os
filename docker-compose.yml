@@ -166,6 +166,32 @@ services:
       - ai-network
 
   # -----------------------------
+  # LITELLM GATEWAY (Phase 2)
+  # OpenAI-compatible router for ollama, vllm, optional cloud.
+  # Bound to host loopback only; internal services use http://ai-litellm:4000.
+  # -----------------------------
+  ai-litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: ai-litellm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4000:4000"
+    environment:
+      # Note: cloud passthrough requires OPENAI_API_KEY / ANTHROPIC_API_KEY in .env
+      # (legacy .env with OPEN_API_KEY is not picked up — rename to OPENAI_API_KEY).
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./litellm.config.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks:
+      - ai-network
+
+  # -----------------------------
   # ORCHESTRATOR
   # -----------------------------
   ai-orchestrator:
