@@ -128,6 +128,9 @@ services:
       - STT_BASE=http://ai-stt:8000
       - TTS_BASE=http://ai-tts:8000
 
+      # RAG worker for /v1/rag/{ingest,query} (Phase 4, step 3).
+      - RAG_BASE=http://ai-rag-worker:9001
+
       # Direct service URLs — kept for legacy code paths and the GPU controller.
       - OLLAMA_BASE=http://ai-ollama:11434
       - VISION_BASE=http://ai-vision:8000

@@ -29,6 +29,7 @@ LITELLM_BASE = os.getenv("LITELLM_BASE", "http://ai-litellm:4000")
 LITELLM_MASTER_KEY = os.getenv("LITELLM_MASTER_KEY", "")
 STT_BASE = os.getenv("STT_BASE", "http://ai-stt:8000")
 TTS_BASE = os.getenv("TTS_BASE", "http://ai-tts:8000")
+RAG_BASE = os.getenv("RAG_BASE", "http://ai-rag-worker:9001")
 
 gpu = GPUTrafficController()
 app = FastAPI()
@@ -236,3 +237,66 @@ async def run_agent(name: str, req: AgentRunRequest):
         "input": req.input,
         "output": str(output),
     }
+
+
+# ----------------------------------------------------------------------
+# RAG (Phase 4, step 3): thin proxy in front of services/rag-worker.
+# The orchestrator owns the public /v1/rag surface so clients (LibreChat,
+# agents, eventual tray app) don't need a second hostname.
+# ----------------------------------------------------------------------
+
+
+class RagQueryRequest(BaseModel):
+    query: str
+    limit: int = 5
+
+
+@app.post("/v1/rag/query")
+def rag_query(req: RagQueryRequest):
+    """Vector search against the rag-worker's qdrant collection."""
+    try:
+        r = requests.post(
+            f"{RAG_BASE}/search",
+            json={"query": req.query, "limit": req.limit},
+            timeout=30,
+        )
+    except Exception as e:
+        raise HTTPException(502, f"rag-worker unreachable: {e}")
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, r.text[:500])
+    return r.json()
+
+
+@app.post("/v1/rag/ingest")
+async def rag_ingest(file: UploadFile = File(...)):
+    """Upload a document (pdf/txt/md/csv/json/html) for chunking + embedding."""
+    blob = await file.read()
+    if not blob:
+        raise HTTPException(400, "empty upload")
+    try:
+        r = requests.post(
+            f"{RAG_BASE}/ingest",
+            files={"file": (
+                file.filename or "upload.bin",
+                blob,
+                file.content_type or "application/octet-stream",
+            )},
+            timeout=180,
+        )
+    except Exception as e:
+        raise HTTPException(502, f"rag-worker unreachable: {e}")
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, r.text[:500])
+    return r.json()
+
+
+@app.get("/v1/rag/stats")
+def rag_stats():
+    """Pass-through to rag-worker /stats: collection size, status."""
+    try:
+        r = requests.get(f"{RAG_BASE}/stats", timeout=10)
+    except Exception as e:
+        raise HTTPException(502, f"rag-worker unreachable: {e}")
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, r.text[:500])
+    return r.json()

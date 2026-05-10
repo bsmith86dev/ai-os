@@ -50,6 +50,34 @@ services:
     networks:
       - ai-network
 
+  # -----------------------------
+  # RAG WORKER (Phase 4) — chunks + embeds + indexes documents into qdrant.
+  # CPU-only by design: all-MiniLM-L6-v2 is fast on CPU and leaves the GPU
+  # for LLM/voice/gen workloads. Bind-mounts ./rag for inbox/processed/failed
+  # so files dropped into rag/inbox/ can be ingested by path or upload.
+  # -----------------------------
+  rag-worker:
+    build: services/rag-worker
+    container_name: ai-rag-worker
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9001:9001"
+    environment:
+      QDRANT_URL: http://ai-qdrant:6333
+      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-personal_memory}
+      EMBED_MODEL: ${EMBED_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      CHUNK_SIZE: ${CHUNK_SIZE:-1000}
+      CHUNK_OVERLAP: ${CHUNK_OVERLAP:-150}
+      RAG_ROOT: /rag
+      HF_HOME: /cache
+    volumes:
+      - ./rag:/rag
+      - ./hf-cache:/cache
+    depends_on:
+      - qdrant
+    networks:
+      - ai-network
+
   n8n:
     image: n8nio/n8n:latest
     container_name: ai-n8n
