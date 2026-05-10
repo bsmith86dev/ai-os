@@ -32,6 +32,14 @@ import requests
 from gpu_controller import GPUTrafficController
 
 COMFY_URL = os.getenv("COMFY_URL", "http://ai-comfyui:8188")
+# What `view_urls` in the response should point at — i.e. the URL a
+# client outside the docker network will actually be able to fetch.
+# `ai-comfyui` only resolves inside the bridge network.
+COMFY_PUBLIC_URL = os.getenv("COMFY_PUBLIC_URL", "http://127.0.0.1:8188")
+# Where ComfyUI's output/ ends up on the host filesystem. Depends on
+# the user's data/comfyui layout: flat (data/comfyui/output) vs the
+# nested install we ship with (data/comfyui/ComfyUI/output).
+COMFY_OUTPUT_HOST_DIR = os.getenv("COMFY_OUTPUT_HOST_DIR", "data/comfyui/ComfyUI/output")
 WORKFLOWS_DIR = Path(os.getenv("WORKFLOWS_DIR", "/workflows"))
 DEFAULT_WORKFLOW = os.getenv("DEFAULT_WORKFLOW", "sd15_txt2img.json")
 
@@ -123,14 +131,27 @@ def _extract_outputs(record: dict[str, Any]) -> list[dict[str, str]]:
     return out
 
 
-def _view_url(image: dict[str, str], base: str = COMFY_URL) -> str:
-    """ComfyUI's /view URL — what an OpenAI-compat client would expect."""
+def _view_url(image: dict[str, str], base: str = COMFY_PUBLIC_URL) -> str:
+    """ComfyUI's /view URL — what an OpenAI-compat client would expect.
+
+    Uses COMFY_PUBLIC_URL (default http://127.0.0.1:8188) so clients
+    outside the docker network can actually fetch the result.
+    """
     qs = urlencode({
         "filename": image["filename"],
         "subfolder": image["subfolder"],
         "type": image["type"],
     })
     return f"{base}/view?{qs}"
+
+
+def _host_path(image: dict[str, str]) -> str:
+    """Where the file lives on the host, given COMFY_OUTPUT_HOST_DIR."""
+    parts = [COMFY_OUTPUT_HOST_DIR.rstrip("/")]
+    if image["subfolder"]:
+        parts.append(image["subfolder"])
+    parts.append(image["filename"])
+    return "/".join(parts)
 
 
 def generate_image(
@@ -173,9 +194,6 @@ def generate_image(
         "workflow": workflow_name,
         "seed": used_seed,
         "files": [i["filename"] for i in images],
-        "host_paths": [
-            f"data/comfyui/output/{i['subfolder']}/{i['filename']}".replace("//", "/")
-            for i in images
-        ],
+        "host_paths": [_host_path(i) for i in images],
         "view_urls": [_view_url(i) for i in images],
     }

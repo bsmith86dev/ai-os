@@ -158,6 +158,12 @@ services:
       # Image generation (Phase 5, step 3): tools/imagegen.py reads
       # workflow JSONs from a read-only bind of comfyui/workflows/.
       - COMFY_URL=http://ai-comfyui:8188
+      # Public URL returned to clients in view_urls; reachable from
+      # outside the docker network.
+      - COMFY_PUBLIC_URL=${COMFY_PUBLIC_URL:-http://127.0.0.1:8188}
+      # Host-filesystem path to ComfyUI's output/. Default matches the
+      # nested data/comfyui/ComfyUI/ layout the cu128 image expects.
+      - COMFY_OUTPUT_HOST_DIR=${COMFY_OUTPUT_HOST_DIR:-data/comfyui/ComfyUI/output}
       - WORKFLOWS_DIR=/workflows
       - DEFAULT_WORKFLOW=${DEFAULT_WORKFLOW:-sd15_txt2img.json}
     volumes:
