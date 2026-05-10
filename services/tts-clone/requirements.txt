@@ -1,0 +1,7 @@
+# torch is installed in the Dockerfile from the PyTorch cu128 index.
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+python-multipart==0.0.20
+soundfile==0.12.1
+numpy>=1.22,<2.0
+coqui-tts==0.24.2

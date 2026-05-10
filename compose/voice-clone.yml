@@ -1,0 +1,52 @@
+# XTTS-v2 voice cloning service. INTENTIONALLY NOT in the default
+# include chain — opt in via -f.
+#
+# Hard requirements before anything happens:
+#   1. CONSENT_VOICE_CLONE=1 in .env
+#       (the service refuses to start otherwise; compose also fails
+#        loudly if the var is missing)
+#   2. AIOS_CONSENT_HMAC_KEY in .env  (long random secret for token signing)
+#   3. Per-subject signed consent token presented with every request
+#       (mint via:  python -m safety.consent mint --subject ... )
+#
+# To enable:
+#   docker compose -f docker-compose.yml -f compose/voice-clone.yml \
+#       --profile voice-clone up -d ai-tts-clone
+#
+# To stop:
+#   docker compose -f docker-compose.yml -f compose/voice-clone.yml \
+#       --profile voice-clone down
+
+services:
+
+  ai-tts-clone:
+    build:
+      # Repo-root context so the Dockerfile can copy safety/consent.py
+      # from outside services/tts-clone/.
+      context: .
+      dockerfile: services/tts-clone/Dockerfile
+    container_name: ai-tts-clone
+    restart: "no"
+    profiles: ["voice-clone"]
+    gpus: all
+    ports:
+      - "127.0.0.1:8005:8000"
+    environment:
+      CONSENT_VOICE_CLONE: ${CONSENT_VOICE_CLONE:?CONSENT_VOICE_CLONE must equal 1 to enable voice cloning}
+      AIOS_CONSENT_HMAC_KEY: ${AIOS_CONSENT_HMAC_KEY:?AIOS_CONSENT_HMAC_KEY must be set in .env (long random secret)}
+      AUDIT_LOG_PATH: /audit/clone.jsonl
+      HF_HOME: /cache
+      COQUI_TOS_AGREED: "1"
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    volumes:
+      - ./hf-cache:/cache
+      - ./data/tts-clone:/audit
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    networks:
+      - ai-network

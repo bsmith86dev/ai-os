@@ -1,0 +1,37 @@
+# XTTS-v2 voice cloning service for ai-os. Consent-gated.
+# Build context is the repo root so we can copy safety/consent.py.
+#
+# License note: Coqui XTTS-v2 ships under the Coqui Public Model License
+# (CPML, non-commercial). COQUI_TOS_AGREED=1 acknowledges the license at
+# model download time. This image is for personal/local use only.
+
+FROM nvidia/cuda:12.8.0-cudnn-runtime-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    COQUI_TOS_AGREED=1
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+        python3.11 python3-pip python3.11-venv \
+        ffmpeg espeak-ng libsndfile1 \
+        ca-certificates git \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -sf /usr/bin/python3.11 /usr/local/bin/python3 \
+ && ln -sf /usr/bin/python3.11 /usr/local/bin/python
+
+WORKDIR /app
+
+COPY services/tts-clone/requirements.txt ./requirements.txt
+RUN python -m pip install --upgrade pip \
+ && pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu128 \
+ && pip install --no-cache-dir -r requirements.txt
+
+# Vendored consent module (kept in lockstep with safety/consent.py at repo root).
+COPY safety/consent.py ./consent.py
+COPY services/tts-clone/app.py ./app.py
+
+EXPOSE 8000
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
