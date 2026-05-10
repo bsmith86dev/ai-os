@@ -9,6 +9,7 @@ remaining responsibilities are:
      (ComfyUI, vLLM-VL) are evicted/restored as needed.
   3. Sniff for the `generate image` tool keyword and shortcut to ComfyUI.
   4. Bridge audio: STT → LLM → TTS in one /v1/voice/turn call.
+  5. Host pydantic-ai agents at /v1/agents/{name}/run (Phase 4).
 """
 import base64
 import os
@@ -18,8 +19,10 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from agents import AGENTS
 from gpu_controller import GPUTrafficController
 from memory import init_qdrant
+from permissions import PermissionDenied
 from tools import generate_image
 
 LITELLM_BASE = os.getenv("LITELLM_BASE", "http://ai-litellm:4000")
@@ -193,3 +196,43 @@ async def voice_turn(
             "X-Reply-B64": _b64_header(reply_text),
         },
     )
+
+
+# ----------------------------------------------------------------------
+# Agent framework (Phase 4): pydantic-ai agents wired through LiteLLM.
+# Agents register themselves in agents/__init__.py at import time.
+# ----------------------------------------------------------------------
+
+
+class AgentRunRequest(BaseModel):
+    input: str
+
+
+@app.get("/v1/agents")
+def list_agents():
+    """List all registered agent names."""
+    return {"agents": sorted(AGENTS.keys())}
+
+
+@app.post("/v1/agents/{name}/run")
+async def run_agent(name: str, req: AgentRunRequest):
+    """Run a registered agent against `req.input`. Returns the final output."""
+    agent = AGENTS.get(name)
+    if agent is None:
+        raise HTTPException(404, f"agent not registered: {name!r}")
+
+    try:
+        result = await agent.run(req.input)
+    except PermissionDenied as e:
+        raise HTTPException(403, f"permission denied: {e}")
+    except Exception as e:
+        raise HTTPException(502, f"agent run failed: {e}")
+
+    # pydantic-ai exposes the final string output as `.output` (newer)
+    # or `.data` (older); accept either.
+    output = getattr(result, "output", None) or getattr(result, "data", None) or str(result)
+    return {
+        "agent": name,
+        "input": req.input,
+        "output": str(output),
+    }

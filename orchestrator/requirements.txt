@@ -6,3 +6,7 @@ psycopg2-binary
 docker
 # Required by FastAPI to parse multipart/form-data on /v1/voice/turn
 python-multipart
+# Phase 4: agent framework. Wraps OpenAI-compat clients (we use LiteLLM)
+# with typed tool calling, dependencies, and structured outputs.
+pydantic-ai
+openai
