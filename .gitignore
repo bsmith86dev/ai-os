@@ -2,11 +2,13 @@
 .env
 .env.*
 !.env.example
-secrets/*.key
-secrets/*.pem
-secrets/*.jwt
-secrets/authelia*
-secrets/*.txt
+# Anything under secrets/ is host-private. Keep it out of git wholesale;
+# if a structural file (template, README) is needed, allowlist it explicitly.
+secrets/**
+!secrets/.gitkeep
+# Defensive: any consent token or signed blob, anywhere in the tree.
+*.token
+*.consent
 
 # --- model & data caches (large, regenerable, never commit) ---
 data/
@@ -66,6 +68,28 @@ build/
 # --- Traefik runtime state (contains Let's Encrypt account private key once populated) ---
 # Bootstrap: `touch traefik/acme.json && chmod 600 traefik/acme.json` before `docker compose up`.
 traefik/acme.json
+
+# --- ad-hoc audio/video test artifacts at repo root ---
+# Generated voice samples, recorded clips, reference WAVs used during
+# Phase 3 voice-loop testing. Commit nothing media-shaped at root.
+/*.wav
+/*.mp3
+/*.flac
+/*.ogg
+/*.opus
+/*.m4a
+/*.mp4
+/*.webm
+
+# --- rag-worker runtime state ---
+# Files dropped into rag/inbox/ are processed and moved to rag/processed/
+# or rag/failed/ at runtime. Don't carry test ingestions in git.
+rag/inbox/*
+!rag/inbox/.gitkeep
+rag/processed/*
+!rag/processed/.gitkeep
+rag/failed/*
+!rag/failed/.gitkeep
 
 # --- vendored upstream repos with their own .git (treat as install-time fetches) ---
 # To restore: clone these from upstream into the repo root.
