@@ -16,11 +16,16 @@ ENV DEBIAN_FRONTEND=noninteractive \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         python3.11 python3-pip python3.11-venv \
+        libpython3.11 \
         ffmpeg espeak-ng libsndfile1 \
         ca-certificates git \
  && rm -rf /var/lib/apt/lists/* \
  && ln -sf /usr/bin/python3.11 /usr/local/bin/python3 \
  && ln -sf /usr/bin/python3.11 /usr/local/bin/python
+# Note: libpython3.11 is required by torchcodec's libtorchcodec_*4.so
+# (the FFmpeg-4 variant — the only one that matches Ubuntu 22.04's
+# bundled ffmpeg). The bare `python3.11` package does NOT ship the
+# shared library .so.1.0 that torchcodec dlopens.
 
 WORKDIR /app
 
