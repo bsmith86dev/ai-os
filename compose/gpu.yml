@@ -154,9 +154,16 @@ services:
       - MEMORY_DB_PATH=/memory/episodic.sqlite
       - MEMORY_EVENTS_PATH=/memory/events.jsonl
       - MEMORY_LOG_CONTENT=${MEMORY_LOG_CONTENT:-1}
+
+      # Image generation (Phase 5, step 3): tools/imagegen.py reads
+      # workflow JSONs from a read-only bind of comfyui/workflows/.
+      - COMFY_URL=http://ai-comfyui:8188
+      - WORKFLOWS_DIR=/workflows
+      - DEFAULT_WORKFLOW=${DEFAULT_WORKFLOW:-sd15_txt2img.json}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/memory:/memory
+      - ./comfyui/workflows:/workflows:ro
     depends_on:
       ai-litellm:
         condition: service_started

@@ -86,9 +86,18 @@ async def _chat_dispatch(req: ChatRequest, user_message: str):
         return openai_response("No messages provided.")
 
     if "generate image" in user_message.lower():
+        # Strip a leading trigger phrase if present: "generate image: <X>" -> "<X>"
+        if ":" in user_message:
+            actual_prompt = user_message.split(":", 1)[1].strip()
+        else:
+            actual_prompt = user_message
         try:
-            result = generate_image(user_message)
-            return openai_response(f"Image job submitted successfully:\n{result}")
+            result = generate_image(actual_prompt)
+            n = len(result["files"])
+            urls = ", ".join(result["view_urls"])
+            return openai_response(
+                f"Generated {n} image(s) via {result['workflow']} (seed {result['seed']}): {urls}"
+            )
         except Exception as e:
             return openai_response(f"Image generation failed: {e}")
 
@@ -304,6 +313,53 @@ def get_turns(kind: str | None = None, limit: int = 50):
 def get_events(limit: int = 100):
     """Last N orchestrator-level events from the JSONL log."""
     return {"events": tail_events(limit=min(max(limit, 1), 500))}
+
+
+# ----------------------------------------------------------------------
+# Image generation (Phase 5, step 3): wrapper around tools.imagegen,
+# which loads a curated workflow, submits to ComfyUI, polls for completion,
+# and returns view URLs the client can fetch directly from ComfyUI.
+# ----------------------------------------------------------------------
+
+from tools.imagegen import generate_image as _generate_image, list_workflows
+
+
+class ImageGenRequest(BaseModel):
+    prompt: str
+    workflow: str | None = None       # default: $DEFAULT_WORKFLOW (sd15_txt2img.json)
+    seed: int | None = None           # default: random
+
+
+@app.get("/v1/images/workflows")
+def list_image_workflows():
+    """Available workflows under $WORKFLOWS_DIR."""
+    return {"workflows": list_workflows()}
+
+
+@app.post("/v1/images/generations")
+def image_generations(req: ImageGenRequest):
+    """Generate an image via ComfyUI. Synchronous; returns when the run completes."""
+    t0 = time.perf_counter()
+    try:
+        result = _generate_image(req.prompt, workflow=req.workflow, seed=req.seed)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except TimeoutError as e:
+        raise HTTPException(504, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"image generation failed: {e}")
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+
+    record_turn(
+        kind="image",
+        actor="user",
+        model=result.get("workflow"),
+        input_text=req.prompt,
+        output_text=", ".join(result.get("view_urls", [])),
+        latency_ms=latency_ms,
+        meta={"seed": result.get("seed"), "files": result.get("files", [])},
+    )
+    return result
 
 
 # ----------------------------------------------------------------------
