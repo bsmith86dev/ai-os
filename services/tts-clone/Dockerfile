@@ -25,8 +25,15 @@ RUN apt-get update \
 WORKDIR /app
 
 COPY services/tts-clone/requirements.txt ./requirements.txt
+# Install torch + torchaudio + torchvision together from the cu128 index
+# BEFORE the rest of requirements. coqui-tts depends on torchaudio; if we
+# don't pre-install it from cu128, the resolver pulls torchaudio's PyPI
+# wheel (built against CUDA 13) and the container fails at startup with
+# `libcudart.so.13: cannot open shared object file`.
 RUN python -m pip install --upgrade pip \
- && pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cu128 \
+ && pip install --no-cache-dir \
+        torch torchaudio torchvision \
+        --index-url https://download.pytorch.org/whl/cu128 \
  && pip install --no-cache-dir -r requirements.txt
 
 # Vendored consent module (kept in lockstep with safety/consent.py at repo root).
