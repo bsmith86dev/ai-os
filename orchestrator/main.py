@@ -10,9 +10,11 @@ remaining responsibilities are:
   3. Sniff for the `generate image` tool keyword and shortcut to ComfyUI.
   4. Bridge audio: STT → LLM → TTS in one /v1/voice/turn call.
   5. Host pydantic-ai agents at /v1/agents/{name}/run (Phase 4).
+  6. Record every chat / agent turn to episodic memory (Phase 4, step 3b).
 """
 import base64
 import os
+import time
 
 import requests
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -21,7 +23,7 @@ from pydantic import BaseModel
 
 from agents import AGENTS
 from gpu_controller import GPUTrafficController
-from memory import init_qdrant
+from memory import init_qdrant, log_event, recent_turns, record_turn, tail_events
 from permissions import PermissionDenied
 from tools import generate_image
 
@@ -43,6 +45,12 @@ class ChatRequest(BaseModel):
 @app.on_event("startup")
 def startup_event():
     init_qdrant()
+    log_event("orchestrator_started")
+
+
+@app.on_event("shutdown")
+def shutdown_event():
+    log_event("orchestrator_stopped")
 
 
 @app.get("/healthz")
@@ -52,11 +60,30 @@ def healthz():
 
 @app.post("/v1/chat/completions")
 async def chat(req: ChatRequest):
+    user_message = ""
+    if req.messages:
+        last = req.messages[-1]
+        if isinstance(last, dict):
+            user_message = last.get("content", "") or ""
+
+    t0 = time.perf_counter()
+    response = await _chat_dispatch(req, user_message)
+    latency_ms = int((time.perf_counter() - t0) * 1000)
+
+    record_turn(
+        kind="chat",
+        actor="user",
+        model=req.model,
+        input_text=user_message,
+        output_text=_response_text(response),
+        latency_ms=latency_ms,
+    )
+    return response
+
+
+async def _chat_dispatch(req: ChatRequest, user_message: str):
     if not req.messages:
         return openai_response("No messages provided.")
-
-    last = req.messages[-1]
-    user_message = last.get("content", "") if isinstance(last, dict) else ""
 
     if "generate image" in user_message.lower():
         try:
@@ -71,6 +98,14 @@ async def chat(req: ChatRequest):
     if "coder" in model_lower:
         return route("local-coder", req.messages, gpu_lane="LLM")
     return route("local-llm", req.messages, gpu_lane="LLM")
+
+
+def _response_text(response) -> str:
+    """Best-effort extraction of the assistant's content from a chat response."""
+    try:
+        return response["choices"][0]["message"]["content"] or ""
+    except (KeyError, IndexError, TypeError):
+        return ""
 
 
 def route(model: str, messages: list, gpu_lane: str = "LLM", timeout: int = 180):
@@ -222,21 +257,53 @@ async def run_agent(name: str, req: AgentRunRequest):
     if agent is None:
         raise HTTPException(404, f"agent not registered: {name!r}")
 
+    t0 = time.perf_counter()
     try:
         result = await agent.run(req.input)
     except PermissionDenied as e:
+        log_event("agent_permission_denied", agent=name, reason=str(e))
         raise HTTPException(403, f"permission denied: {e}")
     except Exception as e:
+        log_event("agent_error", agent=name, error=str(e))
         raise HTTPException(502, f"agent run failed: {e}")
+    latency_ms = int((time.perf_counter() - t0) * 1000)
 
     # pydantic-ai exposes the final string output as `.output` (newer)
     # or `.data` (older); accept either.
     output = getattr(result, "output", None) or getattr(result, "data", None) or str(result)
+    output = str(output)
+
+    record_turn(
+        kind="agent",
+        actor=name,
+        input_text=req.input,
+        output_text=output,
+        latency_ms=latency_ms,
+    )
     return {
         "agent": name,
         "input": req.input,
-        "output": str(output),
+        "output": output,
     }
+
+
+# ----------------------------------------------------------------------
+# Episodic memory inspection (Phase 4, step 3b).
+# Read-only. Useful for "what did Jarvis say yesterday" recall and for
+# building a future memory-aware agent.
+# ----------------------------------------------------------------------
+
+
+@app.get("/v1/memory/turns")
+def get_turns(kind: str | None = None, limit: int = 50):
+    """Most recent turns, newest first. `kind` filters by 'chat'/'agent'/'voice'."""
+    return {"turns": recent_turns(kind=kind, limit=min(max(limit, 1), 200))}
+
+
+@app.get("/v1/memory/events")
+def get_events(limit: int = 100):
+    """Last N orchestrator-level events from the JSONL log."""
+    return {"events": tail_events(limit=min(max(limit, 1), 500))}
 
 
 # ----------------------------------------------------------------------

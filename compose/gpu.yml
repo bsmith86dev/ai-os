@@ -142,8 +142,15 @@ services:
       - GPU_RESTORE_CONTAINERS=ai-comfyui
       - GPU_EVICT_TIMEOUT_SEC=60
       - GPU_RESTORE_TIMEOUT_SEC=120
+
+      # Episodic memory (Phase 4, step 3b). Stored under data/memory/
+      # on the host so SQLite + JSONL persist across container restarts.
+      - MEMORY_DB_PATH=/memory/episodic.sqlite
+      - MEMORY_EVENTS_PATH=/memory/events.jsonl
+      - MEMORY_LOG_CONTENT=${MEMORY_LOG_CONTENT:-1}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - ./data/memory:/memory
     depends_on:
       ai-litellm:
         condition: service_started
