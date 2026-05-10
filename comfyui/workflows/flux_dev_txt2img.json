@@ -1,0 +1,102 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "_meta": {"title": "Load Flux dev UNET"},
+    "inputs": {
+      "unet_name": "flux1-dev.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "2": {
+    "class_type": "DualCLIPLoader",
+    "_meta": {"title": "Load CLIP (T5xxl + CLIP-L)"},
+    "inputs": {
+      "clip_name1": "t5xxl_fp16.safetensors",
+      "clip_name2": "clip_l.safetensors",
+      "type": "flux"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "_meta": {"title": "Load Flux VAE"},
+    "inputs": {
+      "vae_name": "ae.safetensors"
+    }
+  },
+  "4": {
+    "class_type": "CLIPTextEncode",
+    "_meta": {"title": "Positive prompt"},
+    "inputs": {
+      "text": "an architectural photograph of a brutalist library at dawn, soft fog, hyper-detailed concrete texture, large-format photography",
+      "clip": ["2", 0]
+    }
+  },
+  "5": {
+    "class_type": "EmptySD3LatentImage",
+    "_meta": {"title": "Empty latent (1024x1024)"},
+    "inputs": {
+      "width": 1024,
+      "height": 1024,
+      "batch_size": 1
+    }
+  },
+  "6": {
+    "class_type": "RandomNoise",
+    "_meta": {"title": "Random noise"},
+    "inputs": {
+      "noise_seed": 1234567
+    }
+  },
+  "7": {
+    "class_type": "KSamplerSelect",
+    "_meta": {"title": "Sampler: euler"},
+    "inputs": {
+      "sampler_name": "euler"
+    }
+  },
+  "8": {
+    "class_type": "BasicScheduler",
+    "_meta": {"title": "Scheduler: simple, 20 steps"},
+    "inputs": {
+      "scheduler": "simple",
+      "steps": 20,
+      "denoise": 1.0,
+      "model": ["1", 0]
+    }
+  },
+  "9": {
+    "class_type": "BasicGuider",
+    "_meta": {"title": "Basic guider"},
+    "inputs": {
+      "model": ["1", 0],
+      "conditioning": ["4", 0]
+    }
+  },
+  "10": {
+    "class_type": "SamplerCustomAdvanced",
+    "_meta": {"title": "SamplerCustomAdvanced"},
+    "inputs": {
+      "noise": ["6", 0],
+      "guider": ["9", 0],
+      "sampler": ["7", 0],
+      "sigmas": ["8", 0],
+      "latent_image": ["5", 0]
+    }
+  },
+  "11": {
+    "class_type": "VAEDecode",
+    "_meta": {"title": "VAE decode"},
+    "inputs": {
+      "samples": ["10", 0],
+      "vae": ["3", 0]
+    }
+  },
+  "12": {
+    "class_type": "SaveImage",
+    "_meta": {"title": "Save"},
+    "inputs": {
+      "filename_prefix": "aios_flux",
+      "images": ["11", 0]
+    }
+  }
+}
