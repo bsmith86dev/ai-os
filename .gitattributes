@@ -1,0 +1,23 @@
+# Keep shell scripts and Dockerfiles as LF on every checkout. Windows
+# autocrlf would otherwise rewrite them to CRLF, which breaks
+# `#!/bin/sh` shebangs and Docker's COPY-then-RUN sequencing.
+*.sh        text eol=lf
+*.bash      text eol=lf
+Dockerfile  text eol=lf
+*.dockerfile text eol=lf
+
+# Don't try to diff/merge binary blobs.
+*.png       binary
+*.jpg       binary
+*.jpeg      binary
+*.gif       binary
+*.webp      binary
+*.wav       binary
+*.mp3       binary
+*.mp4       binary
+*.flac      binary
+*.ogg       binary
+*.opus      binary
+*.zip       binary
+*.tar.gz    binary
+*.deb       binary

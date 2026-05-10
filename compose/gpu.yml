@@ -62,15 +62,20 @@ services:
       - ai-network
 
   # -----------------------------
-  # COMFYUI — image gen, only runs under `--profile gen`
-  # NOTE: Dockerfile is pinned to cu121; rebuild on cu128 for RTX 5090.
+  # COMFYUI — image gen, only runs under `--profile gen`.
+  # Built locally from services/comfyui/ on cu128 (Blackwell-ready).
+  # The bind mount supplies the ComfyUI source tree + models + workflows;
+  # the image is just the Python/CUDA/PyTorch runtime + an entrypoint
+  # that auto-detects the source layout.
   # -----------------------------
   comfyui:
-    image: comfyui-local:cuda12
+    build: services/comfyui
     container_name: ai-comfyui
     restart: "no"
     profiles: ["gen"]
     gpus: all
+    ports:
+      - "127.0.0.1:8188:8188"
     environment:
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
