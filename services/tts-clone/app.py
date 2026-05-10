@@ -82,7 +82,18 @@ _tts: object | None = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _tts
-    # Lazy import: do not pull torch+TTS into the module namespace until we
+
+    # PyTorch 2.6+ defaults torch.load to weights_only=True, but XTTS-v2's
+    # checkpoint embeds custom config classes via legacy pickle. The source
+    # is huggingface.co/coqui/XTTS-v2 fetched over TLS and pinned by hash
+    # in coqui-tts; we trust it.
+    _orig_torch_load = torch.load
+    def _trusting_torch_load(*args, **kwargs):
+        kwargs.setdefault("weights_only", False)
+        return _orig_torch_load(*args, **kwargs)
+    torch.load = _trusting_torch_load  # type: ignore[assignment]
+
+    # Lazy import: do not pull TTS into the module namespace until we
     # know startup is permitted, so failure modes above are obvious.
     from TTS.api import TTS as CoquiTTS
     device = "cuda" if torch.cuda.is_available() else "cpu"
