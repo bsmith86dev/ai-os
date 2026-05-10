@@ -123,6 +123,11 @@ services:
       - LITELLM_BASE=http://ai-litellm:4000
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
 
+      # Voice services for /v1/voice/turn (Phase 3, step 3).
+      # Soft dependency: the chat path works even if these are down.
+      - STT_BASE=http://ai-stt:8000
+      - TTS_BASE=http://ai-tts:8000
+
       # Direct service URLs — kept for legacy code paths and the GPU controller.
       - OLLAMA_BASE=http://ai-ollama:11434
       - VISION_BASE=http://ai-vision:8000

@@ -8,11 +8,14 @@ remaining responsibilities are:
   2. Wrap each call in the GPU traffic controller so heavy-VRAM services
      (ComfyUI, vLLM-VL) are evicted/restored as needed.
   3. Sniff for the `generate image` tool keyword and shortcut to ComfyUI.
+  4. Bridge audio: STT → LLM → TTS in one /v1/voice/turn call.
 """
+import base64
 import os
 
 import requests
-from fastapi import FastAPI
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel
 
 from gpu_controller import GPUTrafficController
@@ -21,6 +24,8 @@ from tools import generate_image
 
 LITELLM_BASE = os.getenv("LITELLM_BASE", "http://ai-litellm:4000")
 LITELLM_MASTER_KEY = os.getenv("LITELLM_MASTER_KEY", "")
+STT_BASE = os.getenv("STT_BASE", "http://ai-stt:8000")
+TTS_BASE = os.getenv("TTS_BASE", "http://ai-tts:8000")
 
 gpu = GPUTrafficController()
 app = FastAPI()
@@ -94,3 +99,97 @@ def openai_response(content: str):
             {"message": {"role": "assistant", "content": content}}
         ]
     }
+
+
+# ----------------------------------------------------------------------
+# Voice loop: STT -> LLM -> TTS in one HTTP call.
+# Returns audio/wav. Transcript and reply text are base64-encoded into
+# response headers so a Windows tray client can show them without a
+# second round-trip.
+# ----------------------------------------------------------------------
+
+def _b64_header(text: str, max_len: int = 2000) -> str:
+    """Encode `text` so it's safe in an HTTP header (ASCII-only)."""
+    return base64.b64encode(text[:max_len].encode("utf-8")).decode("ascii")
+
+
+def _select_litellm_model(model: str) -> tuple[str, str]:
+    """Map an incoming model hint to (litellm_model, gpu_lane)."""
+    m = model.lower()
+    if "vision" in m:
+        return "local-vision", "VISION"
+    if "coder" in m:
+        return "local-coder", "LLM"
+    return "local-llm", "LLM"
+
+
+@app.post("/v1/voice/turn")
+async def voice_turn(
+    audio: UploadFile = File(...),
+    model: str = Form("local-llm"),
+    voice: str = Form("af_bella"),
+    language: str | None = Form(None),
+):
+    """Hear → think → speak loop.
+
+    Multipart body: `audio` file (any format ffmpeg can decode).
+    Form fields: `model`, `voice`, `language` (all optional).
+
+    Returns audio/wav. Headers:
+      X-Transcript-B64 — base64(utf-8) of the user's transcribed speech
+      X-Reply-B64      — base64(utf-8) of the assistant's reply
+    """
+    # 1. STT: audio -> text
+    blob = await audio.read()
+    if not blob:
+        raise HTTPException(400, "empty audio upload")
+
+    try:
+        r = requests.post(
+            f"{STT_BASE}/v1/audio/transcriptions",
+            files={"file": (audio.filename or "audio.wav", blob,
+                            audio.content_type or "audio/wav")},
+            data={"language": language} if language else {},
+            timeout=120,
+        )
+    except Exception as e:
+        raise HTTPException(502, f"STT unreachable: {e}")
+    if r.status_code != 200:
+        raise HTTPException(502, f"STT error {r.status_code}: {r.text[:200]}")
+
+    user_text = (r.json().get("text") or "").strip()
+    if not user_text:
+        raise HTTPException(400, "no speech detected in audio")
+
+    # 2. LLM: text -> reply (reuse the existing route helper)
+    litellm_model, gpu_lane = _select_litellm_model(model)
+    chat_resp = route(litellm_model,
+                      [{"role": "user", "content": user_text}],
+                      gpu_lane=gpu_lane)
+    try:
+        reply_text = chat_resp["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise HTTPException(502, f"chat returned no choices: {chat_resp}")
+    if not reply_text:
+        raise HTTPException(502, "empty assistant reply")
+
+    # 3. TTS: reply -> audio
+    try:
+        r = requests.post(
+            f"{TTS_BASE}/v1/audio/speech",
+            json={"input": reply_text, "voice": voice},
+            timeout=60,
+        )
+    except Exception as e:
+        raise HTTPException(502, f"TTS unreachable: {e}")
+    if r.status_code != 200:
+        raise HTTPException(502, f"TTS error {r.status_code}: {r.text[:200]}")
+
+    return Response(
+        content=r.content,
+        media_type="audio/wav",
+        headers={
+            "X-Transcript-B64": _b64_header(user_text),
+            "X-Reply-B64": _b64_header(reply_text),
+        },
+    )

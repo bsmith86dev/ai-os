@@ -4,3 +4,5 @@ requests
 qdrant-client
 psycopg2-binary
 docker
+# Required by FastAPI to parse multipart/form-data on /v1/voice/turn
+python-multipart
