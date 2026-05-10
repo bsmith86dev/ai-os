@@ -7,11 +7,13 @@ positions, no editor metadata.
 
 | File | Output | Required model files (drop into `data/comfyui/models/...`) |
 |---|---|---|
+| [sd15_txt2img.json](sd15_txt2img.json) | 512×512 image | `checkpoints/v1-5-pruned-emaonly.safetensors` (smallest, most-likely-already-present default) |
 | [sdxl_txt2img.json](sdxl_txt2img.json) | 1024×1024 image | `checkpoints/sd_xl_base_1.0.safetensors` |
 | [flux_dev_txt2img.json](flux_dev_txt2img.json) | 1024×1024 image | `unet/flux1-dev.safetensors`, `clip/t5xxl_fp16.safetensors`, `clip/clip_l.safetensors`, `vae/ae.safetensors` |
 
 Where to download
 
+- **SD 1.5** — `huggingface.co/runwayml/stable-diffusion-v1-5` (file: `v1-5-pruned-emaonly.safetensors`, ~4 GB). Most ComfyUI installs already ship with this. Smallest of the three, fastest to iterate on.
 - **SDXL base 1.0** — `huggingface.co/stabilityai/stable-diffusion-xl-base-1.0` (file: `sd_xl_base_1.0.safetensors`).
 - **Flux dev** — `huggingface.co/black-forest-labs/FLUX.1-dev` (gated; accept the license).
   - Lighter alternative: Flux schnell (`huggingface.co/black-forest-labs/FLUX.1-schnell`, Apache 2.0, 4-step). Update `unet_name` to `flux1-schnell.safetensors` and `steps` to 4 in `flux_dev_txt2img.json`.
@@ -25,9 +27,9 @@ How to use
 
 Conventions
 
-- Positive prompt is always at node `"4"` for Flux, `"2"` for SDXL.
-- Negative prompt (when applicable) is at node `"3"` for SDXL; Flux doesn't use one.
-- Seed lives on the sampler-side node (`"5"` for SDXL `KSampler`, `"6"` for Flux `RandomNoise`).
+- Positive prompt is at node `"2"` for SD 1.5 / SDXL, node `"4"` for Flux.
+- Negative prompt (when applicable) is at node `"3"` for SD 1.5 / SDXL; Flux doesn't use one.
+- Seed lives on the sampler-side node (`"5"` for SD 1.5 / SDXL `KSampler`, `"6"` for Flux `RandomNoise`).
 - File-name prefix is always `aios_<short-name>`.
 
 Adding a new workflow
