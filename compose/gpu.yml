@@ -81,6 +81,7 @@ services:
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
     volumes:
       - ./data/comfyui:/comfyui
+      - ./comfyui/workflows:/comfyui/ComfyUI/user/default/workflows/curated:ro
     depends_on:
       ollama:
         condition: service_healthy
