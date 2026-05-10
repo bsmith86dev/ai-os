@@ -30,10 +30,16 @@ COPY services/tts-clone/requirements.txt ./requirements.txt
 # don't pre-install it from cu128, the resolver pulls torchaudio's PyPI
 # wheel (built against CUDA 13) and the container fails at startup with
 # `libcudart.so.13: cannot open shared object file`.
+#
+# torchcodec is required separately: PyTorch 2.7+ removed torchaudio's
+# built-in audio decoders and now delegates to torchcodec. Without it,
+# any torchaudio.load() call (which coqui-tts uses to read the speaker
+# reference) raises ImportError mid-inference.
 RUN python -m pip install --upgrade pip \
  && pip install --no-cache-dir \
         torch torchaudio torchvision \
         --index-url https://download.pytorch.org/whl/cu128 \
+ && pip install --no-cache-dir torchcodec \
  && pip install --no-cache-dir -r requirements.txt
 
 # Vendored consent module (kept in lockstep with safety/consent.py at repo root).
