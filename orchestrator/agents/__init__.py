@@ -22,4 +22,5 @@ def register(name: str, agent: Any) -> None:
 
 # Import side-effects: each agent module registers itself here.
 # Add new agents to this list as they ship.
-from . import echo  # noqa: E402,F401
+from . import echo      # noqa: E402,F401
+from . import research  # noqa: E402,F401
