@@ -32,6 +32,7 @@ LITELLM_MASTER_KEY = os.getenv("LITELLM_MASTER_KEY", "")
 STT_BASE = os.getenv("STT_BASE", "http://ai-stt:8000")
 TTS_BASE = os.getenv("TTS_BASE", "http://ai-tts:8000")
 RAG_BASE = os.getenv("RAG_BASE", "http://ai-rag-worker:9001")
+DETECT_BASE = os.getenv("DETECT_BASE", "http://ai-detect:8000")
 
 gpu = GPUTrafficController()
 app = FastAPI()
@@ -420,6 +421,41 @@ def rag_stats():
         r = requests.get(f"{RAG_BASE}/stats", timeout=10)
     except Exception as e:
         raise HTTPException(502, f"rag-worker unreachable: {e}")
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, r.text[:500])
+    return r.json()
+
+
+# ----------------------------------------------------------------------
+# Detection (Phase 5, step 5): thin proxy in front of services/detect.
+# Caller posts an image + task name; the detect service runs Florence-2
+# and returns post-processed results (bboxes, labels, captions, OCR).
+# ----------------------------------------------------------------------
+
+
+@app.post("/v1/detect")
+async def detect_image(
+    image: UploadFile = File(...),
+    task: str = Form("caption"),
+    text_input: str = Form(""),
+):
+    """Run a Florence-2 task on `image` via ai-detect."""
+    blob = await image.read()
+    if not blob:
+        raise HTTPException(400, "empty image upload")
+    try:
+        r = requests.post(
+            f"{DETECT_BASE}/v1/detect",
+            files={"image": (
+                image.filename or "image.png",
+                blob,
+                image.content_type or "image/png",
+            )},
+            data={"task": task, "text_input": text_input},
+            timeout=120,
+        )
+    except Exception as e:
+        raise HTTPException(502, f"detect service unreachable: {e}")
     if r.status_code != 200:
         raise HTTPException(r.status_code, r.text[:500])
     return r.json()

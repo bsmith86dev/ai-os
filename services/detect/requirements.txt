@@ -1,0 +1,8 @@
+# torch + torchvision installed in the Dockerfile from cu128 index.
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+python-multipart==0.0.20
+transformers>=4.46.0,<5.0
+Pillow>=10.0.0
+einops>=0.8.0
+timm>=1.0.0

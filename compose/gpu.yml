@@ -89,6 +89,36 @@ services:
       - ai-network
 
   # -----------------------------
+  # AI-DETECT — Florence-2 multimodal detection (caption, OD, OCR,
+  # phrase grounding, region proposal, dense caption).
+  # Base (~470 MB) is the default; upgrade to large (~1.6 GB) via env.
+  # -----------------------------
+  ai-detect:
+    build: services/detect
+    container_name: ai-detect
+    restart: unless-stopped
+    gpus: all
+    ports:
+      - "127.0.0.1:8006:8000"
+    environment:
+      FLORENCE_MODEL: ${FLORENCE_MODEL:-microsoft/Florence-2-base}
+      FLORENCE_DEVICE: ${FLORENCE_DEVICE:-cuda}
+      FLORENCE_DTYPE: ${FLORENCE_DTYPE:-float16}
+      HF_HOME: /cache
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+    volumes:
+      - ./hf-cache:/cache
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    networks:
+      - ai-network
+
+  # -----------------------------
   # LITELLM — OpenAI-compatible gateway in front of ollama / vllm / cloud.
   # Bound to host loopback only; internal services use http://ai-litellm:4000.
   # -----------------------------
@@ -136,6 +166,9 @@ services:
 
       # RAG worker for /v1/rag/{ingest,query} (Phase 4, step 3).
       - RAG_BASE=http://ai-rag-worker:9001
+
+      # Detection (Phase 5, step 5).
+      - DETECT_BASE=http://ai-detect:8000
 
       # Direct service URLs — kept for legacy code paths and the GPU controller.
       - OLLAMA_BASE=http://ai-ollama:11434
