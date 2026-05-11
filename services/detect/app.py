@@ -55,10 +55,16 @@ _processor: Any = None
 async def lifespan(app: FastAPI):
     global _model, _processor
     dtype = _DTYPES.get(DTYPE_STR, torch.float16)
+    # Florence-2's pinned trust_remote_code modeling file does not declare
+    # `_supports_sdpa`, which newer transformers (>=4.46) probe during
+    # from_pretrained. Forcing attn_implementation="eager" skips the SDPA
+    # dispatch path entirely. Eager attention is a no-op slowdown for
+    # Florence-2-base (sub-second inference regardless on a 5090).
     _model = AutoModelForCausalLM.from_pretrained(
         MODEL_NAME,
         trust_remote_code=True,
         torch_dtype=dtype,
+        attn_implementation="eager",
         cache_dir=CACHE_DIR,
     ).to(DEVICE)
     _processor = AutoProcessor.from_pretrained(
