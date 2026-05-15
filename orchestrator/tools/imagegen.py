@@ -9,7 +9,8 @@ Pipeline:
      traffic controller evicted it during an LLM/vision call.
   4. POST /prompt; poll /history/{prompt_id} until the run completes or
      times out.
-  5. Return {prompt_id, workflow, seed, files, host_paths, view_urls}.
+  5. Record generation provenance (prompt, seed, output hash) to the event log.
+  6. Return {prompt_id, workflow, seed, files, host_paths, view_urls}.
 
 Outputs land in data/comfyui/output/ on the host (the same bind ComfyUI
 already uses). The orchestrator does not need to mount that directory —
@@ -30,6 +31,7 @@ from urllib.parse import urlencode
 import requests
 
 from gpu_controller import GPUTrafficController
+from safety.provenance import record_generation
 
 COMFY_URL = os.getenv("COMFY_URL", "http://ai-comfyui:8188")
 # What `view_urls` in the response should point at — i.e. the URL a
@@ -160,8 +162,17 @@ def generate_image(
     workflow: str | None = None,
     seed: int | None = None,
     timeout: float = 180.0,
+    face_consent_token: str | None = None,
 ) -> dict[str, Any]:
     """Generate one image. Synchronous; blocks until ComfyUI is done.
+
+    Args:
+        prompt: Text prompt for image generation.
+        workflow: Workflow name (e.g., "sd15_txt2img.json").
+        seed: Random seed for reproducibility.
+        timeout: Max seconds to wait for generation.
+        face_consent_token: Consent token if face manipulation is requested
+          (reserved for future face-swap workflows).
 
     Returns:
       {
@@ -173,6 +184,12 @@ def generate_image(
         "view_urls": [<COMFY_URL/view?...>],
       }
     """
+    if face_consent_token and not os.getenv("CONSENT_FACE_CLONE"):
+        raise PermissionError(
+            "CONSENT_FACE_CLONE is not enabled. "
+            "Set CONSENT_FACE_CLONE=1 in .env to use face operations."
+        )
+
     workflow_name = workflow or DEFAULT_WORKFLOW
     graph = _load_workflow(workflow_name)
 
@@ -189,11 +206,30 @@ def generate_image(
     if not images:
         raise RuntimeError("ComfyUI returned no images")
 
+    host_paths = [_host_path(i) for i in images]
+    consent_tokens = {}
+    if face_consent_token:
+        consent_tokens["face_clone"] = face_consent_token
+
+    for host_path in host_paths:
+        try:
+            record_generation(
+                kind="image",
+                model=workflow_name,
+                input_prompt=prompt,
+                output_file=host_path,
+                seed=used_seed,
+                workflow=workflow_name,
+                consent_tokens=consent_tokens if consent_tokens else None,
+            )
+        except Exception:
+            pass
+
     return {
         "prompt_id": prompt_id,
         "workflow": workflow_name,
         "seed": used_seed,
         "files": [i["filename"] for i in images],
-        "host_paths": [_host_path(i) for i in images],
+        "host_paths": host_paths,
         "view_urls": [_view_url(i) for i in images],
     }

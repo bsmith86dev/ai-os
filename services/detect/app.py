@@ -154,10 +154,12 @@ async def detect(
     with torch.inference_mode():
         generated_ids = _model.generate(
             input_ids=inputs["input_ids"],
-            pixel_values=inputs["pixel_values"],
-            max_new_tokens=int(max_new_tokens),
-            num_beams=int(num_beams),
-        )
+            pixel_values=inputs["pixel_values"],      
+            max_new_tokens=1024,
+            num_beams=1,
+            do_sample=False,
+            use_cache=False,
+     )   
 
     generated_text = _processor.batch_decode(generated_ids, skip_special_tokens=False)[0]
     parsed = _processor.post_process_generation(

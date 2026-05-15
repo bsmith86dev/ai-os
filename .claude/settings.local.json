@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(///wsl$/NVIDIA-Workbench/home/workbench/**)",
+      "Bash(LIBRECHAT_JWT_SECRET=t LIBRECHAT_JWT_REFRESH_SECRET=t docker compose --profile gen config -q)",
+      "Bash(LIBRECHAT_JWT_SECRET=t LIBRECHAT_JWT_REFRESH_SECRET=t docker compose --profile gen config)"
+    ]
+  }
+}
