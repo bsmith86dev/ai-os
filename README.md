@@ -15,30 +15,37 @@ A self-hosted "Jarvis" — local LLM inference, voice I/O, multimodal generation
 
 ## Status
 
-In transition. Discovery is complete; we are mid-Phase-1 of the refactor described in [ARCHITECTURE.md](ARCHITECTURE.md). The full plan lives at `~/.claude/plans/generic-painting-eclipse.md`.
+Phases 1–7 of the refactor are shipped. See [ARCHITECTURE.md](ARCHITECTURE.md) for design and the plan at `~/.claude/plans/generic-painting-eclipse.md` for history.
 
-The currently-running stack (Docker Compose):
+The running stack (Docker Compose):
 
-- **Ollama** — primary LLM serving (port 11434)
-- **vLLM (Qwen2.5-VL-7B)** — vision/multimodal (port 8002)
+- **Ollama** — primary LLM serving
+- **vLLM (Qwen2.5-VL-7B)** — vision/multimodal
+- **LiteLLM** — OpenAI-compat gateway
 - **ai-orchestrator** — FastAPI router + GPU traffic controller (port 8001)
-- **Qdrant** — vector memory (port 6333)
+- **ai-stt** — faster-whisper speech-to-text (port 8003)
+- **ai-tts** — Kokoro text-to-speech (port 8004)
+- **ai-tts-clone** — XTTS voice cloning, **consent-gated** profile
+- **ai-detect** — Florence-2 detection (port 8006)
+- **rag-worker** — ingestion + retrieval
+- **Qdrant** — vector memory
 - **LibreChat** — chat UI (port 3080)
 - **n8n** — low-code workflows
-- **Postgres / Redis / MongoDB** — backing stores
-- **ComfyUI** *(profile `gen`, not auto-started)* — image generation
+- **ComfyUI** *(profile `gen`, opt-in)* — image generation
 
-## Quick start (current state, pre-refactor)
+## Quick start
 
 ```bash
 cp .env.example .env
-# fill in passwords and (optional) external API keys
-docker compose up -d
-# UI: http://localhost:3080  (LibreChat)
-# API: http://localhost:8001 (orchestrator)
+# fill in passwords (see docs/GETTING_STARTED.md §2)
+make preflight   # verify host
+make up          # start the stack
+make health      # confirm every service is OK
 ```
 
-After Phase 2 ships, the canonical entrypoint will be a `Makefile` (`make up`, `make down`, `make bench`).
+UI: http://localhost:3080 · API: http://127.0.0.1:8001
+
+Full walkthrough — including curl examples for chat, voice, image gen, detection, RAG, and agents — in **[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)**.
 
 ## Layout
 
@@ -64,16 +71,21 @@ After Phase 2 ships, the canonical entrypoint will be a `Makefile` (`make up`, `
 
 | Capability | State | Notes |
 |---|---|---|
-| LLM inference | ✅ | Ollama; vLLM for advanced |
-| Model routing | ◐ | Orchestrator routes; LiteLLM gateway pending (Phase 2) |
-| Vision / VQA | ✅ | Qwen2.5-VL-7B |
-| Image generation | ◐ | ComfyUI present; needs cu128 rebuild for RTX 5090 |
-| STT (speech in) | ✗ | Phase 3 — faster-whisper |
-| TTS (speech out) | ✗ | Phase 3 — Kokoro + (consent-gated) XTTS |
-| RAG / memory | ◐ | Qdrant up; ingestion worker not wired |
-| Agent framework | ✗ | Phase 4 — pydantic-ai |
-| Coding assistance | ✗ | Use Claude Code or future Continue.dev wiring |
-| Audio / video gen | ✗ | Phase 5 — Stable Audio Open + AnimateDiff |
+| LLM inference | ✅ | Ollama + vLLM via LiteLLM gateway |
+| Model routing | ✅ | LiteLLM behind the orchestrator |
+| Vision / VQA | ✅ | Qwen2.5-VL-7B + Florence-2 |
+| Image generation | ✅ | ComfyUI on cu128, curated SD/SDXL/Flux workflows |
+| STT (speech in) | ✅ | faster-whisper large-v3 |
+| TTS (speech out) | ✅ | Kokoro-82M; XTTS-v2 voice clone (consent-gated) |
+| Detection / OCR / grounding | ✅ | Florence-2 (caption, OD, OCR, ground, regions) |
+| RAG | ✅ | rag-worker + Qdrant + bge-m3 embeddings + bge-reranker |
+| Episodic memory | ✅ | SQLite + JSONL event log |
+| Agent framework | ✅ | pydantic-ai with tool registry + permissions |
+| Provenance / consent | ✅ | C2PA-style PNG metadata + HMAC consent tokens |
+| Voice loop (STT→LLM→TTS) | ✅ | One-call `/v1/voice/turn` |
+| Benchmarks | ✅ | `make bench` — LLM, detect, RAG, hardware |
+| Audio / video gen | ◐ | Future Phase — Stable Audio Open + AnimateDiff |
+| Windows tray client | ◐ | Future Phase — hotword + mic/speaker bridge |
 
 ## Safety & local-first commitments
 
@@ -84,5 +96,7 @@ After Phase 2 ships, the canonical entrypoint will be a `Makefile` (`make up`, `
 
 ## Documentation
 
+- **[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)** — setup + walkthrough of every capability with curl examples
+- [docs/runbook.md](docs/runbook.md) — incident playbooks (GPU stuck, OOM, model load failures…)
 - [ARCHITECTURE.md](ARCHITECTURE.md) — current state, target state, and the path between
 - [CLAUDE.md](CLAUDE.md) — conventions for AI-assisted edits in this repo
