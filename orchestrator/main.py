@@ -13,12 +13,13 @@ remaining responsibilities are:
   6. Record every chat / agent turn to episodic memory (Phase 4, step 3b).
 """
 import base64
+import json
 import os
 import time
 
 import requests
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from agents import AGENTS
@@ -41,6 +42,7 @@ app = FastAPI()
 class ChatRequest(BaseModel):
     model: str
     messages: list
+    stream: bool = False
 
 
 @app.on_event("startup")
@@ -65,10 +67,21 @@ async def chat(req: ChatRequest):
     if req.messages:
         last = req.messages[-1]
         if isinstance(last, dict):
-            user_message = last.get("content", "") or ""
+            content = last.get("content", "") or ""
+            if isinstance(content, list):
+                user_message = " ".join(
+                    p.get("text", "") for p in content
+                    if isinstance(p, dict) and p.get("type") == "text"
+                )
+            else:
+                user_message = content
 
     t0 = time.perf_counter()
     response = await _chat_dispatch(req, user_message)
+
+    if isinstance(response, StreamingResponse):
+        return response
+
     latency_ms = int((time.perf_counter() - t0) * 1000)
 
     record_turn(
@@ -80,6 +93,20 @@ async def chat(req: ChatRequest):
         latency_ms=latency_ms,
     )
     return response
+
+
+def _has_image(messages: list) -> bool:
+    """True if any message includes an OpenAI-format image_url content part."""
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "image_url":
+                return True
+    return False
 
 
 async def _chat_dispatch(req: ChatRequest, user_message: str):
@@ -102,12 +129,19 @@ async def _chat_dispatch(req: ChatRequest, user_message: str):
         except Exception as e:
             return openai_response(f"Image generation failed: {e}")
 
+    # Any attached image forces the vision lane, even if the user picked a
+    # text-only model — otherwise the image is silently dropped by Ollama.
+    # respond_as preserves the caller's requested model name in the response,
+    # so LibreChat's agents-client doesn't reject the chunks on model mismatch.
+    if _has_image(req.messages):
+        return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
+
     model_lower = req.model.lower()
     if "vision" in model_lower:
-        return route("local-vision", req.messages, gpu_lane="VISION", timeout=300)
+        return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
     if "coder" in model_lower:
-        return route("local-coder", req.messages, gpu_lane="LLM")
-    return route("local-llm", req.messages, gpu_lane="LLM")
+        return route("local-coder", req.messages, gpu_lane="LLM", stream=req.stream, respond_as=req.model)
+    return route("local-llm", req.messages, gpu_lane="LLM", stream=req.stream, respond_as=req.model)
 
 
 def _response_text(response) -> str:
@@ -118,10 +152,44 @@ def _response_text(response) -> str:
         return ""
 
 
-def route(model: str, messages: list, gpu_lane: str = "LLM", timeout: int = 180):
+def route(model: str, messages: list, gpu_lane: str = "LLM", timeout: int = 180, stream: bool = False, respond_as: str | None = None):
     headers = {"Content-Type": "application/json"}
     if LITELLM_MASTER_KEY:
         headers["Authorization"] = f"Bearer {LITELLM_MASTER_KEY}"
+
+    # The name we present in the response. Defaults to the upstream model name
+    # when not overridden, preserving prior behavior for non-LibreChat callers.
+    public_model = respond_as or model
+
+    if stream:
+        def _generate():
+            with gpu.acquire(gpu_lane):
+                with requests.post(
+                    f"{LITELLM_BASE}/v1/chat/completions",
+                    json={"model": model, "messages": messages, "stream": True},
+                    headers=headers,
+                    timeout=timeout,
+                    stream=True,
+                ) as r:
+                    # Iterate line-by-line so we never tear an SSE frame across
+                    # TCP chunks, and rewrite the model field per event.
+                    for line in r.iter_lines(decode_unicode=False):
+                        if not line:
+                            continue
+                        if line.startswith(b"data: "):
+                            payload = line[6:]
+                            if payload != b"[DONE]":
+                                try:
+                                    obj = json.loads(payload)
+                                    if isinstance(obj, dict) and "model" in obj:
+                                        obj["model"] = public_model
+                                    payload = json.dumps(obj).encode("utf-8")
+                                except Exception:
+                                    pass
+                            yield b"data: " + payload + b"\n\n"
+                        else:
+                            yield line + b"\n\n"
+        return StreamingResponse(_generate(), media_type="text/event-stream")
 
     try:
         with gpu.acquire(gpu_lane):
@@ -139,7 +207,10 @@ def route(model: str, messages: list, gpu_lane: str = "LLM", timeout: int = 180)
     if r.status_code != 200:
         return openai_response(f"Model error ({model}): {r.status_code} {r.text[:500]}")
 
-    return r.json()
+    data = r.json()
+    if isinstance(data, dict) and "model" in data:
+        data["model"] = public_model
+    return data
 
 
 def openai_response(content: str):

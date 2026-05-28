@@ -7,14 +7,37 @@ interface:
 
 endpoints:
   custom:
-    - name: Orchestrator
+    - name: "Local AI"
       baseURL: http://ai-orchestrator:8000/v1
       apiKey: dummy
       models:
-        default: ["deepseek-elite"]
+        default: ["local-llm", "local-coder", "local-vision"]
         fetch: false
       titleConvo: true
-      titleModel: deepseek-elite
+      titleModel: local-llm
       summarize: false
-      summaryModel: deepseek-elite
+      summaryModel: local-llm
       forcePrompt: false
+
+# Pin a default spec so post-restart chats land on the working "Local AI"
+# endpoint instead of LibreChat's built-in agents endpoint, which 400s with
+# "agent_id is required in request body" when no agent has been selected.
+modelSpecs:
+  prioritize: true
+  list:
+    - name: "local-llm"
+      label: "Local LLM (Qwen 2.5 14B)"
+      default: true
+      preset:
+        endpoint: "Local AI"
+        model: "local-llm"
+    - name: "local-coder"
+      label: "Local Coder (Qwen 2.5 Coder 7B)"
+      preset:
+        endpoint: "Local AI"
+        model: "local-coder"
+    - name: "local-vision"
+      label: "Local Vision (Qwen 2.5-VL 7B)"
+      preset:
+        endpoint: "Local AI"
+        model: "local-vision"
