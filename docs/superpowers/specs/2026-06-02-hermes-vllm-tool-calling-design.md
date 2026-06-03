@@ -21,7 +21,7 @@ so the user can free the GPU for gaming without tearing down the whole stack.
 ## Non-goals
 
 - Changes to ai-agents-lab (it continues calling `local-hermes` unchanged)
-- Changes to the GPU controller or orchestrator
+- Changes to the orchestrator API or agent framework
 - Serving quantized weights (bf16 native quality is preferred; quantization can be added later)
 - Replacing Ollama entirely (Ollama remains for non-tool-calling local models)
 
@@ -57,7 +57,7 @@ make ai      →  docker start ai-detect ai-ollama ai-hermes-vllm
 
 ComfyUI and ai-vision remain fully callable. When either is needed, the GPU controller evicts
 the appropriate service first (currently configured to evict ai-comfyui; ai-vision is parked
-manually). The `--gpu-memory-utilization 0.50` cap on ai-hermes-vllm ensures it does not
+manually). The `--gpu-memory-utilization 0.60` cap on ai-hermes-vllm ensures it does not
 consume all remaining VRAM and block the eviction/restore cycle.
 
 `OLLAMA_KEEP_ALIVE` drops from `30m` to `5m` so qwen3-coder-next (79.7B, loaded split across
