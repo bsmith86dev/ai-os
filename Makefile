@@ -19,7 +19,7 @@ help:
 	@echo "  make archive-cruft   Move stale files to archive/ (dry-run by default; add DRY_RUN=0)"
 	@echo "  make preflight       Verify host setup (driver, CUDA, VRAM, disk)"
 	@echo "  make rotate-secrets  Regenerate API keys and consent token (INTERACTIVE)"
-	@echo "  make gaming          Stop GPU services so you can game (frees ~22 GB VRAM)"
+	@echo "  make gaming          Stop GPU services so you can game (frees GPU VRAM)"
 	@echo "  make ai              Restore GPU services after gaming"
 	@echo ""
 

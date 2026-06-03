@@ -250,6 +250,12 @@ services:
       - "127.0.0.1:8007:8000"
     volumes:
       - ./hf-cache:/cache
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/v1/models', timeout=3); sys.exit(0)"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
     networks:
       - ai-network
 

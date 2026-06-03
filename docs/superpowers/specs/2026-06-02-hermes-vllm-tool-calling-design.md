@@ -84,7 +84,7 @@ ai-hermes-vllm:
     --port 8000
     --dtype bfloat16
     --max-model-len 8192
-    --gpu-memory-utilization 0.50
+    --gpu-memory-utilization 0.60
     --enable-auto-tool-choice
     --tool-call-parser hermes
   ports:
@@ -96,8 +96,8 @@ ai-hermes-vllm:
 ```
 
 Notes:
-- `--gpu-memory-utilization 0.50` caps the service at ~16 GB (half of 32 GB), leaving room for
-  Ollama and other services.
+- `--gpu-memory-utilization 0.60` caps the service at ~19.2 GB (60% of 32 GB), covering model
+  weights (~16 GB bf16) plus ~3 GB of KV cache. The remaining ~12 GB is available for Ollama.
 - `HF_HOME=/cache` maps to `./hf-cache` on the host. vLLM downloads the model on first start if
   not already cached. Subsequent starts load from disk.
 - `HF_TOKEN` is read from `.env` so gated models can be accessed if needed in future.
