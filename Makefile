@@ -135,11 +135,11 @@ rotate-secrets:
 
 gaming:
 	@echo "Stopping GPU services — GPU is yours."
-	docker stop ai-hermes-vllm ai-ollama ai-detect || true
+	docker stop ai-detect ai-hermes-vllm ai-ollama || true
 
 ai:
 	@echo "Restoring AI stack..."
-	docker start ai-detect ai-ollama ai-hermes-vllm || true
+	docker start ai-ollama ai-hermes-vllm ai-detect || true
 	@echo "Hermes vLLM ready in ~45s (model cached in hf-cache)."
 
 .SILENT: help status
