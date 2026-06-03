@@ -44,13 +44,21 @@ make ai      →  docker start ai-detect ai-ollama ai-hermes-vllm
 
 ## VRAM Budget
 
-| Service | VRAM when active |
-|---|---|
-| ai-hermes-vllm (Hermes-3 8B bf16) | ~16 GB |
-| ai-ollama (one model loaded at a time) | up to ~12 GB |
-| ai-detect (Florence-2-base) | ~1 GB |
-| ai-vision (parked / not running) | 0 GB |
-| **Total worst-case** | **~29 GB** (within 32 GB) |
+| Service | VRAM when active | Notes |
+|---|---|---|
+| ai-hermes-vllm (Hermes-3 8B bf16) | ~16 GB | always-on |
+| ai-ollama (one model at a time) | up to ~12 GB | 5 min idle eviction |
+| ai-detect (Florence-2-base) | ~1 GB | always-on |
+| ai-vision (Qwen2.5-VL-7B) | ~8 GB | parked; GPU controller starts on demand |
+| ai-comfyui (Stable Diffusion) | ~8–16 GB | profile=gen only; GPU controller evicts others first |
+| ai-stt (Whisper) | 0 GB | CPU-only |
+| ai-tts (Kokoro/Piper) | 0 GB | CPU-only |
+| **Normal operation worst-case** | **~29 GB** | hermes-vllm + ollama + detect |
+
+ComfyUI and ai-vision remain fully callable. When either is needed, the GPU controller evicts
+the appropriate service first (currently configured to evict ai-comfyui; ai-vision is parked
+manually). The `--gpu-memory-utilization 0.50` cap on ai-hermes-vllm ensures it does not
+consume all remaining VRAM and block the eviction/restore cycle.
 
 `OLLAMA_KEEP_ALIVE` drops from `30m` to `5m` so qwen3-coder-next (79.7B, loaded split across
 VRAM+RAM) evicts from VRAM 25 minutes sooner after each use. It remains callable on demand.
