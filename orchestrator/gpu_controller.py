@@ -64,6 +64,11 @@ class GPUTrafficController:
             "http://ai-ollama:11434/api/tags",
             int(os.getenv("GPU_LLM_READY_TIMEOUT_SEC", "120")),
         )
+        self._wait_ready(
+            "ai-hermes-vllm",
+            "http://ai-hermes-vllm:8000/v1/models",
+            int(os.getenv("GPU_HERMES_READY_TIMEOUT_SEC", "120")),
+        )
         self.active = "LLM"
 
     def switch_to_vision(self):
