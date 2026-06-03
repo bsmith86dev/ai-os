@@ -1,4 +1,4 @@
-.PHONY: help up down ps logs bench status health restart clean preflight
+.PHONY: help up down ps logs bench status health restart clean preflight gaming ai
 
 COMPOSE := docker compose
 PROJECT := ai-os
@@ -19,6 +19,8 @@ help:
 	@echo "  make archive-cruft   Move stale files to archive/ (dry-run by default; add DRY_RUN=0)"
 	@echo "  make preflight       Verify host setup (driver, CUDA, VRAM, disk)"
 	@echo "  make rotate-secrets  Regenerate API keys and consent token (INTERACTIVE)"
+	@echo "  make gaming          Stop GPU services so you can game (frees ~22 GB VRAM)"
+	@echo "  make ai              Restore GPU services after gaming"
 	@echo ""
 
 up:
@@ -130,5 +132,14 @@ preflight:
 rotate-secrets:
 	@echo "=== Rotating Secrets ===" && \
 	bash infra/scripts/rotate-secrets.sh
+
+gaming:
+	@echo "Stopping GPU services — GPU is yours."
+	docker stop ai-hermes-vllm ai-ollama ai-detect || true
+
+ai:
+	@echo "Restoring AI stack..."
+	docker start ai-detect ai-ollama ai-hermes-vllm || true
+	@echo "Hermes vLLM ready in ~45s (model cached in hf-cache)."
 
 .SILENT: help status
