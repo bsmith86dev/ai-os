@@ -220,6 +220,39 @@ services:
     networks:
       - ai-network
 
+  # -----------------------------
+  # AI-HERMES-VLLM — vLLM serving NousResearch/Hermes-3-Llama-3.1-8B
+  # with --tool-call-parser hermes so the Hermes agent framework receives
+  # real OpenAI tool_calls instead of JSON text output.
+  # Always-on; use `make gaming` to stop it when you need the GPU.
+  # First start downloads ~16 GB from HuggingFace into ./hf-cache.
+  # -----------------------------
+  ai-hermes-vllm:
+    image: vllm/vllm-openai:latest
+    container_name: ai-hermes-vllm
+    restart: unless-stopped
+    gpus: all
+    shm_size: "8g"
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - HF_HOME=/cache
+      - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN:-}
+    command: >
+      NousResearch/Hermes-3-Llama-3.1-8B
+      --host 0.0.0.0
+      --port 8000
+      --dtype bfloat16
+      --max-model-len 8192
+      --gpu-memory-utilization 0.60
+      --enable-auto-tool-choice
+      --tool-call-parser hermes
+    ports:
+      - "127.0.0.1:8007:8000"
+    volumes:
+      - ./hf-cache:/cache
+    networks:
+      - ai-network
+
 # `ai-network` is declared in compose/base.yml; service-level references
 # above resolve via the merged config when both files are included.
 
