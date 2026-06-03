@@ -4,7 +4,22 @@
 # http://127.0.0.1:4000 (host loopback only).
 
 model_list:
-  # ----- Local LLMs via Ollama -----
+  - model_name: local-agent
+    litellm_params:
+      model: ollama/gpt-oss:20b
+      api_base: http://ai-ollama:11434
+
+  - model_name: local-hermes
+    litellm_params:
+      model: openai/NousResearch/Hermes-3-Llama-3.1-8B
+      api_base: http://ai-hermes-vllm:8000
+      api_key: "none"
+
+  - model_name: local-hermes-ollama
+    litellm_params:
+      model: ollama/hermes3:8b
+      api_base: http://ai-ollama:11434
+
   - model_name: local-llm
     litellm_params:
       model: ollama/qwen2.5:14b
@@ -12,26 +27,18 @@ model_list:
 
   - model_name: local-coder
     litellm_params:
-      model: ollama/qwen2.5-coder:7b
+      model: ollama/qwen3-coder-next
       api_base: http://ai-ollama:11434
 
-  # ----- Local vision via vLLM (OpenAI-compatible) -----
+  - model_name: local-reasoner
+    litellm_params:
+      model: ollama/deepseek-r1:32b
+      api_base: http://ai-ollama:11434
+
   - model_name: local-vision
     litellm_params:
-      model: openai/Qwen/Qwen2.5-VL-7B-Instruct
-      api_base: http://ai-vision:8000/v1
-      api_key: dummy   # vLLM ignores; LiteLLM requires a non-empty value
-
-  # ----- Optional cloud passthrough (only when keys are set in .env) -----
-  - model_name: openai-pro
-    litellm_params:
-      model: gpt-4o
-      api_key: os.environ/OPENAI_API_KEY
-
-  - model_name: claude-pro
-    litellm_params:
-      model: anthropic/claude-3-5-sonnet-latest
-      api_key: os.environ/ANTHROPIC_API_KEY
+      model: ollama/qwen3-vl:30b
+      api_base: http://ai-ollama:11434
 
 litellm_settings:
   drop_params: true   # silently drop unsupported params instead of erroring
