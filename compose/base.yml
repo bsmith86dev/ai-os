@@ -123,6 +123,8 @@ services:
       - JWT_REFRESH_SECRET=${LIBRECHAT_JWT_REFRESH_SECRET:?LIBRECHAT_JWT_REFRESH_SECRET must be set in .env}
       - ALLOW_REGISTRATION=${LIBRECHAT_ALLOW_REGISTRATION:-true}
       - ADMIN_EMAIL=${LIBRECHAT_ADMIN_EMAIL:-admin@local}
+    volumes:
+      - ./librechat/librechat.yml:/app/librechat.yaml:ro
     depends_on:
       - librechat-mongo
     networks:

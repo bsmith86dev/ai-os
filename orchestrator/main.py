@@ -152,6 +152,31 @@ def _response_text(response) -> str:
         return ""
 
 
+def _sse_error_frames(public_model: str, message: str) -> bytes:
+    """A single well-formed chat.completion chunk + DONE terminator.
+
+    Used when the upstream returns non-200 or the request raises: LibreChat
+    parses each SSE frame and accesses delta.role, so a raw error body would
+    crash its agents-client. This shape mimics a normal completion and
+    displays the error text as the assistant's reply.
+    """
+    chunk = {
+        "id": f"err-{int(time.time())}",
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": public_model,
+        "choices": [{
+            "index": 0,
+            "delta": {"role": "assistant", "content": message},
+            "finish_reason": "stop",
+        }],
+    }
+    return (
+        b"data: " + json.dumps(chunk).encode("utf-8") + b"\n\n"
+        + b"data: [DONE]\n\n"
+    )
+
+
 def route(model: str, messages: list, gpu_lane: str = "LLM", timeout: int = 180, stream: bool = False, respond_as: str | None = None):
     headers = {"Content-Type": "application/json"}
     if LITELLM_MASTER_KEY:
@@ -163,32 +188,44 @@ def route(model: str, messages: list, gpu_lane: str = "LLM", timeout: int = 180,
 
     if stream:
         def _generate():
-            with gpu.acquire(gpu_lane):
-                with requests.post(
-                    f"{LITELLM_BASE}/v1/chat/completions",
-                    json={"model": model, "messages": messages, "stream": True},
-                    headers=headers,
-                    timeout=timeout,
-                    stream=True,
-                ) as r:
-                    # Iterate line-by-line so we never tear an SSE frame across
-                    # TCP chunks, and rewrite the model field per event.
-                    for line in r.iter_lines(decode_unicode=False):
-                        if not line:
-                            continue
-                        if line.startswith(b"data: "):
-                            payload = line[6:]
-                            if payload != b"[DONE]":
-                                try:
-                                    obj = json.loads(payload)
-                                    if isinstance(obj, dict) and "model" in obj:
-                                        obj["model"] = public_model
-                                    payload = json.dumps(obj).encode("utf-8")
-                                except Exception:
-                                    pass
-                            yield b"data: " + payload + b"\n\n"
-                        else:
-                            yield line + b"\n\n"
+            try:
+                with gpu.acquire(gpu_lane):
+                    with requests.post(
+                        f"{LITELLM_BASE}/v1/chat/completions",
+                        json={"model": model, "messages": messages, "stream": True},
+                        headers=headers,
+                        timeout=timeout,
+                        stream=True,
+                    ) as r:
+                        if r.status_code != 200:
+                            body = r.text[:400]
+                            yield _sse_error_frames(
+                                public_model,
+                                f"Model error ({model}) {r.status_code}: {body}",
+                            )
+                            return
+                        # Iterate line-by-line so we never tear an SSE frame across
+                        # TCP chunks, and rewrite the model field per event.
+                        for line in r.iter_lines(decode_unicode=False):
+                            if not line:
+                                continue
+                            if line.startswith(b"data: "):
+                                payload = line[6:]
+                                if payload != b"[DONE]":
+                                    try:
+                                        obj = json.loads(payload)
+                                        if isinstance(obj, dict) and "model" in obj:
+                                            obj["model"] = public_model
+                                        payload = json.dumps(obj).encode("utf-8")
+                                    except Exception:
+                                        pass
+                                yield b"data: " + payload + b"\n\n"
+                            else:
+                                yield line + b"\n\n"
+            except requests.exceptions.Timeout:
+                yield _sse_error_frames(public_model, f"Model request timed out ({model}).")
+            except Exception as e:
+                yield _sse_error_frames(public_model, f"Routing failed ({model}): {e}")
         return StreamingResponse(_generate(), media_type="text/event-stream")
 
     try:

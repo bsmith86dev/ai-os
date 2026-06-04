@@ -26,7 +26,7 @@ LITELLM_MASTER_KEY = os.getenv("LITELLM_MASTER_KEY", "")
 
 
 def make_agent(
-    model_name: str = "local-llm",
+    model_name: str = "local-hermes",
     system_prompt: str = "",
     **kwargs: Any,
 ) -> Agent:

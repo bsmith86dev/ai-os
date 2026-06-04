@@ -106,3 +106,16 @@ Memory_Ingestion/
 # *.PRE_CANONICAL.bak). Triage in a follow-up: keep the canonical files,
 # delete the installer, fold useful pieces into ai_job_automation/.
 job-automation/
+
+# Local secrets and runtime data
+.env
+.env.*
+secrets/
+data/
+hf-cache/
+*.key
+*.pem
+*.sqlite
+*.db
+.claude/settings.local.json
+.claude/*

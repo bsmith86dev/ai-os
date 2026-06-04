@@ -10,3 +10,5 @@ python-multipart
 # with typed tool calling, dependencies, and structured outputs.
 pydantic-ai
 openai
+# Required by safety/provenance.py for image watermarking
+Pillow
