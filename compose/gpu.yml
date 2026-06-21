@@ -46,7 +46,7 @@ services:
   ai-vision:
     image: vllm/vllm-openai:latest
     container_name: ai-vision
-    restart: unless-stopped
+    restart: "no"
     gpus: all
     shm_size: "6g"
     environment:
@@ -56,8 +56,8 @@ services:
       --host 0.0.0.0
       --port 8000
       --max-model-len 4096
-      --gpu-memory-utilization 0.85
-      --dtype float16
+      --gpu-memory-utilization ${VLLM_GPU_UTIL:-0.65}
+      --dtype ${VLLM_DTYPE:-float16}
       --enforce-eager
     ports:
       - "8002:8000"
@@ -99,7 +99,7 @@ services:
   ai-detect:
     build: services/detect
     container_name: ai-detect
-    restart: unless-stopped
+    restart: "no"
     gpus: all
     ports:
       - "127.0.0.1:8006:8000"
@@ -204,6 +204,9 @@ services:
       - COMFY_OUTPUT_HOST_DIR=${COMFY_OUTPUT_HOST_DIR:-data/comfyui/ComfyUI/output}
       - WORKFLOWS_DIR=/workflows
       - DEFAULT_WORKFLOW=${DEFAULT_WORKFLOW:-sd15_txt2img.json}
+
+      # Job system (Phase 6): NATS JetStream for async job dispatch + status.
+      - NATS_URL=nats://ai-nats:4222
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/memory:/memory
@@ -215,7 +218,7 @@ services:
         condition: service_healthy
       qdrant:
         condition: service_started
-      ai-vision:
+      ai-nats:
         condition: service_started
     networks:
       - ai-network
@@ -230,7 +233,7 @@ services:
   ai-hermes-vllm:
     image: vllm/vllm-openai:latest
     container_name: ai-hermes-vllm
-    restart: unless-stopped
+    restart: "no"
     gpus: all
     shm_size: "8g"
     environment:
@@ -241,12 +244,12 @@ services:
       NousResearch/Hermes-3-Llama-3.1-8B
       --host 0.0.0.0
       --port 8000
-      --dtype bfloat16
+      --dtype ${VLLM_DTYPE:-bfloat16}
       --max-model-len 65536
-      --gpu-memory-utilization 0.90
+      --gpu-memory-utilization ${VLLM_GPU_UTIL:-0.65}
       --enable-auto-tool-choice
       --tool-call-parser hermes
-      --kv-cache-dtype fp8
+      --kv-cache-dtype ${VLLM_CACHE:-fp8}
     ports:
       - "127.0.0.1:8007:8000"
     volumes:

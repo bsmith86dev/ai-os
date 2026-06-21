@@ -110,21 +110,50 @@ DORMANT (in source, not in compose):
 
 The orchestrator's `gpu_controller.py` is the only component that calls `docker stop/start`. Phase 2 extends it to handle Ollama ↔ vLLM-LLM swaps; today it only manages ComfyUI.
 
+## Job system (Phase 6): async dispatch via NATS + GPU leases
+
+Image and video generation are long-running (5–60s). Previously they blocked the caller. Now they're enqueued:
+
+**Control plane** (orchestrator, single instance):
+- Owns the only `GPUTrafficController` instance.
+- Runs a **reaper daemon** that reclaims expired GPU leases after TTL (default 600s).
+- Exposes `/internal/gpu/{acquire,heartbeat,release}` for stateless workers.
+
+**Execution plane** (job-worker, N replicas):
+- Stateless container subscribing to NATS JetStream stream `JOBS` (subject `jobs.submit`).
+- Per job: `POST /internal/gpu/acquire` → switch lane, get `{lease_id, fencing_token}` → execute (image/video) → `POST /internal/gpu/release` (with fencing token for safety).
+- Heartbeat thread keeps the lease alive during long ComfyUI polls.
+- Crash → no heartbeat → reaper reclaims lane after TTL → JetStream redelivers the unacked job to a replacement worker.
+
+**NATS JetStream**:
+- Stream `JOBS` on subject `jobs.submit` (work queue retention, replay, max-deliver retry).
+- KV bucket `JOB_STATUS` stores job records (id, type, status, params, result, error, timestamps).
+
+**Single-GPU caveat**: With one GPU, jobs serialize (max_ack_pending=1) regardless of worker replica count. Multiple workers buy crash resilience + non-GPU parallelism (provenance, post-processing), not throughput. True parallel inference needs a second GPU.
+
 ## API surface (target)
 
 All HTTP, OpenAI-compatible where possible:
 
 ```
-POST  /v1/chat/completions          (LiteLLM-routed)
+POST  /v1/chat/completions          (LiteLLM-routed, sync)
 POST  /v1/embeddings                (bge-m3)
 POST  /v1/audio/transcriptions      (Whisper-compat)
 POST  /v1/audio/speech              (TTS, OpenAI-style)
-POST  /v1/images/generations        (ComfyUI tool wrapper)
+POST  /v1/images/generations        (ComfyUI tool wrapper, sync; blocks caller)
+POST  /v1/generate                  (unified dispatcher: chat→sync, image/video→async)
+POST  /v1/jobs                      (lower-level async job enqueue)
+GET   /v1/jobs/{job_id}             (poll async job status)
 POST  /v1/detect                    (Florence-2)
 POST  /v1/rag/ingest                (PDF, DOCX, txt, URL)
 POST  /v1/rag/query
 POST  /v1/agents/{name}/run
 GET   /healthz, /readyz, /v1/models
+
+(internal-only, for workers)
+POST  /internal/gpu/acquire         (request GPU lease)
+POST  /internal/gpu/heartbeat       (refresh lease TTL)
+POST  /internal/gpu/release         (release lease with fencing token)
 ```
 
 ## Data layout
@@ -139,7 +168,8 @@ data/                  # all runtime state (git-ignored)
 ├── comfyui/           # ComfyUI workflows + outputs
 ├── stt/               # whisper cache
 ├── tts/               # voice models (consented voices only)
-└── memory/            # SQLite episodic + JSONL events (Phase 4)
+├── memory/            # SQLite episodic + JSONL events (Phase 4)
+└── nats/              # JetStream stream store + KV bucket state (Phase 6)
 
 hf-cache/              # Hugging Face download cache (git-ignored, ~92 GB)
 models/                # large local weights (git-ignored, ~15 GB)

@@ -1,0 +1,44 @@
+# NATS + JetStream — durable job queue + state store.
+# Job system (Phase 6): supports async image/video generation via orchestrator workers.
+# JetStream persists to ./data/nats so jobs and lease state survive restarts.
+
+services:
+
+  ai-nats:
+    image: nats:2.10-alpine
+    container_name: ai-nats
+    restart: unless-stopped
+    command: >
+      -js
+      -sd /data
+      -l 0.0.0.0:4222
+      -m 8222
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - ./data/nats:/data
+    networks:
+      - ai-network
+
+  # Job worker — executes async image/video generation jobs.
+  # Stateless; can be scaled to N replicas.
+  ai-job-worker:
+    build: services/job-worker
+    container_name: ai-job-worker
+    restart: unless-stopped
+    environment:
+      - NATS_URL=nats://ai-nats:4222
+      - ORCH_INTERNAL_URL=http://ai-orchestrator:8000
+      - COMFY_URL=http://ai-comfyui:8188
+      - COMFY_PUBLIC_URL=${COMFY_PUBLIC_URL:-http://127.0.0.1:8188}
+      - WORKFLOWS_DIR=/workflows
+    volumes:
+      - ./comfyui/workflows:/workflows:ro
+    depends_on:
+      ai-nats:
+        condition: service_started
+      ai-orchestrator:
+        condition: service_started
+    networks:
+      - ai-network

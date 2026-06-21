@@ -12,3 +12,5 @@ pydantic-ai
 openai
 # Required by safety/provenance.py for image watermarking
 Pillow
+# Phase 6: job system. NATS/JetStream for async job dispatch + state.
+nats-py

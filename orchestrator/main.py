@@ -11,11 +11,16 @@ remaining responsibilities are:
   4. Bridge audio: STT → LLM → TTS in one /v1/voice/turn call.
   5. Host pydantic-ai agents at /v1/agents/{name}/run (Phase 4).
   6. Record every chat / agent turn to episodic memory (Phase 4, step 3b).
+  7. Async job system via NATS JetStream (Phase 6).
 """
+import asyncio
 import base64
 import json
 import os
+import threading
 import time
+import uuid
+from datetime import datetime
 
 import requests
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -24,6 +29,7 @@ from pydantic import BaseModel
 
 from agents import AGENTS
 from gpu_controller import GPUTrafficController
+from jobs import Job, JobBus, JobStatus, JobType
 from memory import init_qdrant, log_event, recent_turns, record_turn, tail_events
 from permissions import PermissionDenied
 from tools import generate_image
@@ -36,6 +42,7 @@ RAG_BASE = os.getenv("RAG_BASE", "http://ai-rag-worker:9001")
 DETECT_BASE = os.getenv("DETECT_BASE", "http://ai-detect:8000")
 
 gpu = GPUTrafficController()
+bus = JobBus()
 app = FastAPI()
 
 
@@ -45,10 +52,56 @@ class ChatRequest(BaseModel):
     stream: bool = False
 
 
+class GenerateRequest(BaseModel):
+    type: str  # "chat", "image", or "video"
+    model: str | None = None  # for chat
+    messages: list | None = None  # for chat
+    prompt: str | None = None  # for image/video
+    workflow: str | None = None  # for image (default: sd15_txt2img.json)
+    seed: int | None = None  # for image
+
+
+class JobsRequest(BaseModel):
+    type: str  # "image" or "video"
+    params: dict  # {prompt, workflow, seed, ...}
+
+
+class GPULeaseRequest(BaseModel):
+    lane: str
+    holder: str
+    ttl: int
+
+
+class GPUHeartbeatRequest(BaseModel):
+    lease_id: str
+
+
+class GPUReleaseRequest(BaseModel):
+    lease_id: str
+    fencing_token: int
+
+
 @app.on_event("startup")
-def startup_event():
+async def startup_event():
     init_qdrant()
     log_event("orchestrator_started")
+    # Establish LLM as default lane in the background; starts hermes-vllm,
+    # ollama, and detect without blocking the health endpoint.
+    threading.Thread(target=_init_gpu_lane, daemon=True).start()
+    # Initialize NATS job system (async, in the FastAPI event loop).
+    try:
+        await bus.connect()
+        log_event("nats_connected")
+    except Exception as e:
+        log_event("nats_init_failed", error=str(e))
+
+
+def _init_gpu_lane():
+    try:
+        with gpu.acquire("LLM"):
+            pass
+    except Exception as e:
+        log_event("gpu_init_failed", error=str(e))
 
 
 @app.on_event("shutdown")
@@ -59,6 +112,16 @@ def shutdown_event():
 @app.get("/healthz")
 def healthz():
     return {"status": "ok"}
+
+
+@app.get("/internal/debug/bus-status")
+def bus_status():
+    """Debug endpoint: check if bus is initialized."""
+    return {
+        "bus_nc_connected": bus.nc is not None,
+        "bus_js_ready": bus.js is not None,
+        "bus_kv_ready": bus.kv is not None,
+    }
 
 
 @app.post("/v1/chat/completions")
@@ -114,13 +177,13 @@ async def _chat_dispatch(req: ChatRequest, user_message: str):
         return openai_response("No messages provided.")
 
     if "generate image" in user_message.lower():
-        # Strip a leading trigger phrase if present: "generate image: <X>" -> "<X>"
         if ":" in user_message:
             actual_prompt = user_message.split(":", 1)[1].strip()
         else:
             actual_prompt = user_message
         try:
-            result = generate_image(actual_prompt)
+            with gpu.acquire("IMAGEGEN"):
+                result = generate_image(actual_prompt)
             n = len(result["files"])
             urls = ", ".join(result["view_urls"])
             return openai_response(
@@ -137,10 +200,24 @@ async def _chat_dispatch(req: ChatRequest, user_message: str):
         return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
 
     model_lower = req.model.lower()
-    if "vision" in model_lower:
+
+    # VISION lane — Qwen2.5-VL-7B via vLLM (hermes-vllm + ollama evicted).
+    if "vision" in model_lower and "heavy" not in model_lower:
         return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
+
+    # CODER lane — evict hermes-vllm so large models get the full GPU.
+    if "vision-heavy" in model_lower:
+        return route("local-vision-heavy", req.messages, gpu_lane="CODER", timeout=600, stream=req.stream, respond_as=req.model)
     if "coder" in model_lower:
-        return route("local-coder", req.messages, gpu_lane="LLM", stream=req.stream, respond_as=req.model)
+        return route("local-coder", req.messages, gpu_lane="CODER", timeout=600, stream=req.stream, respond_as=req.model)
+    if "reasoner" in model_lower:
+        return route("local-reasoner", req.messages, gpu_lane="CODER", timeout=600, stream=req.stream, respond_as=req.model)
+    if "agent" in model_lower or "gpt-oss" in model_lower:
+        return route("local-agent", req.messages, gpu_lane="CODER", timeout=300, stream=req.stream, respond_as=req.model)
+
+    # LLM lane — hermes-vllm stays resident, ollama handles the request.
+    if "hermes" in model_lower:
+        return route("local-hermes", req.messages, gpu_lane="LLM", stream=req.stream, respond_as=req.model)
     return route("local-llm", req.messages, gpu_lane="LLM", stream=req.stream, respond_as=req.model)
 
 
@@ -273,10 +350,18 @@ def _b64_header(text: str, max_len: int = 2000) -> str:
 def _select_litellm_model(model: str) -> tuple[str, str]:
     """Map an incoming model hint to (litellm_model, gpu_lane)."""
     m = model.lower()
-    if "vision" in m:
+    if "vision" in m and "heavy" not in m:
         return "local-vision", "VISION"
+    if "vision-heavy" in m:
+        return "local-vision-heavy", "CODER"
     if "coder" in m:
-        return "local-coder", "LLM"
+        return "local-coder", "CODER"
+    if "reasoner" in m:
+        return "local-reasoner", "CODER"
+    if "agent" in m or "gpt-oss" in m:
+        return "local-agent", "CODER"
+    if "hermes" in m:
+        return "local-hermes", "LLM"
     return "local-llm", "LLM"
 
 
@@ -450,7 +535,8 @@ def image_generations(req: ImageGenRequest):
     """Generate an image via ComfyUI. Synchronous; returns when the run completes."""
     t0 = time.perf_counter()
     try:
-        result = _generate_image(req.prompt, workflow=req.workflow, seed=req.seed)
+        with gpu.acquire("IMAGEGEN"):
+            result = _generate_image(req.prompt, workflow=req.workflow, seed=req.seed)
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
     except TimeoutError as e:
@@ -567,3 +653,180 @@ async def detect_image(
     if r.status_code != 200:
         raise HTTPException(r.status_code, r.text[:500])
     return r.json()
+
+
+# ----------------------------------------------------------------------
+# Job system (Phase 6): unified /v1/generate dispatcher + async jobs via NATS.
+# Async image/video → enqueued to NATS JetStream, returns {job_id, status}.
+# Chat requests → served inline (synchronous).
+# ----------------------------------------------------------------------
+
+
+@app.post("/v1/generate")
+async def unified_generate(req: GenerateRequest):
+    """Unified entry point for generation requests.
+
+    Body: { type: "chat|image|video", ... }
+    - chat: model, messages (synchronous, returns completion inline)
+    - image: prompt, workflow, seed (async, returns job_id and status)
+    - video: prompt, ... (async, stub: returns job_id with error status)
+    """
+    if req.type == "chat":
+        # Synchronous chat path — use existing router.
+        if not req.model or not req.messages:
+            raise HTTPException(400, "chat requires model and messages")
+        return await _chat_dispatch(ChatRequest(
+            model=req.model,
+            messages=req.messages,
+            stream=False,
+        ))
+
+    elif req.type == "image":
+        # Async image job.
+        if not req.prompt:
+            raise HTTPException(400, "image requires prompt")
+        job = Job(
+            id=str(uuid.uuid4()),
+            type=JobType.IMAGE,
+            status=JobStatus.QUEUED,
+            params={
+                "prompt": req.prompt,
+                "workflow": req.workflow or "sd15_txt2img.json",
+                "seed": req.seed,
+            },
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        try:
+            await bus.submit(job)
+            return {
+                "job_id": job.id,
+                "status": "queued",
+                "type": "image",
+            }
+        except Exception as e:
+            log_event("job_submit_failed", job_id=job.id, error=str(e))
+            raise HTTPException(502, f"job submission failed: {e}")
+
+    elif req.type == "video":
+        # Async video job (stubbed).
+        if not req.prompt:
+            raise HTTPException(400, "video requires prompt")
+        job = Job(
+            id=str(uuid.uuid4()),
+            type=JobType.VIDEO,
+            status=JobStatus.QUEUED,
+            params={"prompt": req.prompt},
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow(),
+        )
+        try:
+            await bus.submit(job)
+            return {
+                "job_id": job.id,
+                "status": "queued",
+                "type": "video",
+            }
+        except Exception as e:
+            log_event("job_submit_failed", job_id=job.id, error=str(e))
+            raise HTTPException(502, f"job submission failed: {e}")
+
+    else:
+        raise HTTPException(400, f"unknown request type: {req.type}")
+
+
+@app.post("/v1/jobs")
+async def enqueue_job(req: JobsRequest):
+    """Lower-level job enqueue. Same as POST /v1/generate for image/video."""
+    if req.type not in ["image", "video"]:
+        raise HTTPException(400, f"unknown job type: {req.type}")
+
+    job = Job(
+        id=str(uuid.uuid4()),
+        type=JobType(req.type),
+        status=JobStatus.QUEUED,
+        params=req.params,
+        created_at=datetime.utcnow(),
+        updated_at=datetime.utcnow(),
+    )
+    try:
+        await bus.submit(job)
+        return {
+            "job_id": job.id,
+            "status": "queued",
+            "type": req.type,
+        }
+    except Exception as e:
+        log_event("job_submit_failed", job_id=job.id, error=str(e))
+        raise HTTPException(502, f"job submission failed: {e}")
+
+
+@app.get("/v1/jobs/{job_id}")
+async def get_job_status(job_id: str):
+    """Fetch job status by ID. Returns the job record or 404."""
+    try:
+        job = await bus.get(job_id)
+    except Exception as e:
+        log_event("job_get_failed", job_id=job_id, error=str(e))
+        raise HTTPException(502, f"failed to fetch job: {e}")
+
+    if job is None:
+        raise HTTPException(404, f"job not found: {job_id}")
+
+    return {
+        "job_id": job.id,
+        "type": job.type,
+        "status": job.status,
+        "params": job.params,
+        "result": job.result,
+        "error": job.error,
+        "created_at": job.created_at.isoformat(),
+        "updated_at": job.updated_at.isoformat(),
+    }
+
+
+# ----------------------------------------------------------------------
+# Internal GPU lease API (for remote workers via NATS).
+# Exposes the gpu_controller's lease state machine.
+# NOT public; used only by orchestrator workers.
+# ----------------------------------------------------------------------
+
+
+@app.post("/internal/gpu/acquire")
+def acquire_gpu_lease(req: GPULeaseRequest):
+    """Acquire a GPU lane lease for a remote worker.
+
+    Returns: { lease_id, fencing_token }
+    Worker must heartbeat periodically or the lease will expire.
+    """
+    try:
+        grant = gpu.lease_acquire(req.lane, req.holder, req.ttl)
+        return grant
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        log_event("gpu_acquire_failed", error=str(e))
+        raise HTTPException(502, f"GPU lease acquisition failed: {e}")
+
+
+@app.post("/internal/gpu/heartbeat")
+def heartbeat_gpu_lease(req: GPUHeartbeatRequest):
+    """Refresh a GPU lease heartbeat.
+
+    Returns: { valid: true/false }
+    Worker should call this periodically to keep the lease alive.
+    """
+    valid = gpu.lease_heartbeat(req.lease_id)
+    return {"valid": valid}
+
+
+@app.post("/internal/gpu/release")
+def release_gpu_lease(req: GPUReleaseRequest):
+    """Release a GPU lease (with fencing token for safety).
+
+    Returns: { released: true/false }
+    Worker calls this when done executing.
+    Fencing prevents zombie workers from releasing leases they don't own.
+    """
+    released = gpu.lease_release(req.lease_id, req.fencing_token)
+    return {"released": released}
