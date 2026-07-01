@@ -1,0 +1,20 @@
+version: "3.9"
+
+services:
+  tts:
+    image: ghcr.io/coqui-ai/tts
+    container_name: ai-tts
+    ports:
+      - "8004:8000"
+
+  tts-clone:
+    image: ghcr.io/coqui-ai/tts
+    container_name: ai-tts-clone
+    ports:
+      - "8005:8000"
+
+  stt:
+    image: openai/whisper-asr-webservice
+    container_name: ai-stt
+    ports:
+      - "8003:8000"
