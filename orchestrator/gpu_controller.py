@@ -179,6 +179,8 @@ class GPUTrafficController:
             self.active = None  # containers stopped externally; re-wait
         self._stop("ai-vision")
         self._stop("ai-comfyui")
+        self._stop("ai-code-vllm")
+        self._stop("ai-tts-clone")
         self._start("ai-ollama")
         self._start("ai-hermes-vllm")
         self._start("ai-detect")
@@ -203,6 +205,8 @@ class GPUTrafficController:
         self._stop("ai-ollama")
         self._stop("ai-hermes-vllm")
         self._stop("ai-comfyui")
+        self._stop("ai-code-vllm")
+        self._stop("ai-tts-clone")
         self._start("ai-vision")
         self._start("ai-detect")
         self._wait_ready(
@@ -222,6 +226,8 @@ class GPUTrafficController:
         self._stop("ai-hermes-vllm")
         self._stop("ai-detect")
         self._stop("ai-comfyui")
+        self._stop("ai-code-vllm")
+        self._stop("ai-tts-clone")
         self._start("ai-ollama")
         self._wait_ready(
             "ai-ollama",
@@ -240,6 +246,8 @@ class GPUTrafficController:
         self._stop("ai-hermes-vllm")
         self._stop("ai-vision")
         self._stop("ai-detect")
+        self._stop("ai-code-vllm")
+        self._stop("ai-tts-clone")
         self._start("ai-comfyui")
         self._wait_ready(
             "ai-comfyui",

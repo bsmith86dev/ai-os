@@ -173,6 +173,45 @@ async def process_image_job(
     return {"error": "image generation timed out after 300s"}
 
 
+def post_memory_writeback(
+    job_id: str, job_type: str, params: dict, status: str, result: dict | None, error: str | None
+) -> None:
+    """Fire-and-forget memory writeback to the orchestrator (Phase 7).
+
+    Gated by params.memory_write (default True) so a caller can opt out per
+    job. Best-effort: any failure is logged and swallowed — memory is an
+    enhancement, never a reason to fail a job that already completed.
+    """
+    if not params.get("memory_write", True):
+        return
+
+    prompt = params.get("prompt", "")
+    if status == "done" and result:
+        files = result.get("files", [])
+        summary = (
+            f"generated {len(files)} file(s) via {result.get('workflow', job_type)}"
+            f" (seed={result.get('seed')})"
+        )
+    else:
+        summary = f"failed: {error}" if error else status
+
+    try:
+        requests.post(
+            f"{ORCH_INTERNAL_URL}/internal/memory/job",
+            json={
+                "job_id": job_id,
+                "type": job_type,
+                "status": status,
+                "prompt": prompt,
+                "summary": summary,
+                "meta": {"workflow": params.get("workflow")},
+            },
+            timeout=15,
+        )
+    except Exception as e:
+        logger.warning(f"[{job_id}] memory writeback failed: {e}")
+
+
 async def process_job(state: WorkerState, job_id: str) -> None:
     """Load a job from KV, acquire GPU lease, execute, write result, release lease."""
     try:
@@ -255,6 +294,11 @@ async def process_job(state: WorkerState, job_id: str) -> None:
 
         await state.kv.put(job_id, json.dumps(job_data).encode())
         logger.info(f"[{job_id}] job complete: status={job_data['status']}")
+
+        # Memory writeback (Phase 7) — record this job in fusion memory.
+        post_memory_writeback(
+            job_id, job_type, params, job_data["status"], result, error_msg
+        )
 
     except Exception as e:
         logger.error(f"[{job_id}] job processing failed: {e}")

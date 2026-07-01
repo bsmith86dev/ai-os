@@ -1,0 +1,29 @@
+# Assignment API — optional CPU service.
+# Start with: docker compose --profile study up -d ai-assignment-api
+
+services:
+
+  ai-assignment-api:
+    build: services/assignment-api
+    container_name: ai-assignment-api
+    restart: "no"
+    profiles: ["study"]
+    ports:
+      - "127.0.0.1:9004:9004"
+    environment:
+      - RAG_BASE=http://rag-worker:9001
+      - LITELLM_BASE=http://ai-litellm:4000
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
+      - ASSIGN_LLM_MODEL=${ASSIGN_LLM_MODEL:-local-llm}
+      - DATA_DIR=/data
+      - ASSIGN_MOUNT=/assignments
+    volumes:
+      - ./data/assignment-api:/data
+      - ./assignments:/assignments:ro
+    depends_on:
+      rag-worker:
+        condition: service_started
+      ai-litellm:
+        condition: service_started
+    networks:
+      - ai-network

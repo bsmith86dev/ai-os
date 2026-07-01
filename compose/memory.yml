@@ -1,0 +1,46 @@
+# Memory layer — CPU-safe.
+# LLM calls default to local-llm instead of local-hermes so these background
+# services do not require Hermes vLLM to be running.
+
+services:
+
+  ai-graph-memory:
+    build: services/graph-memory
+    container_name: ai-graph-memory
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9002:9002"
+    environment:
+      - GRAPH_DB_PATH=/data/graph.sqlite
+      - LITELLM_BASE=http://ai-litellm:4000
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
+      - GRAPH_LLM_MODEL=${GRAPH_LLM_MODEL:-local-llm}
+    volumes:
+      - ./data/graph-memory:/data
+    depends_on:
+      ai-litellm:
+        condition: service_started
+    networks:
+      - ai-network
+
+  ai-causal-engine:
+    build: services/causal-incident-engine
+    container_name: ai-causal-engine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9003:9003"
+    environment:
+      - CIE_DB_PATH=/data/cie.sqlite
+      - ORCH_BASE=http://ai-orchestrator:8000
+      - LITELLM_BASE=http://ai-litellm:4000
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
+      - CIE_LLM_MODEL=${CIE_LLM_MODEL:-local-llm}
+    volumes:
+      - ./data/causal-engine:/data
+    depends_on:
+      ai-litellm:
+        condition: service_started
+      ai-orchestrator:
+        condition: service_started
+    networks:
+      - ai-network

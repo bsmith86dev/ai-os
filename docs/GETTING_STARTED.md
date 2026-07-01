@@ -122,7 +122,7 @@ Internal docker-network URLs (`ai-*:port`) are how services talk to each other. 
 | **STT (Whisper)** | http://127.0.0.1:8003 | `ai-stt:8000` | Speech → text |
 | **TTS (Kokoro)** | http://127.0.0.1:8004 | `ai-tts:8000` | Text → speech |
 | **Detect (Florence-2)** | http://127.0.0.1:8006 | `ai-detect:8000` | Caption / OD / OCR / grounding |
-| **RAG worker** | n/a | `ai-rag-worker:9001` | Ingest + vector search |
+| **RAG worker** | n/a | `rag-worker:9001` | Ingest + vector search |
 | **Qdrant** | http://127.0.0.1:6333 | `ai-qdrant:6333` | Vector DB |
 | **ComfyUI** *(opt-in)* | http://127.0.0.1:8188 | `ai-comfyui:8188` | Image generation |
 | **n8n** | http://localhost:15678 | n/a | Low-code workflows |

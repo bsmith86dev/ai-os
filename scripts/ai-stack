@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "${AI_OS_DIR:-$HOME/ai-os}"
+COMPOSE=(docker compose)
+
+usage() {
+  cat <<'EOF'
+Usage: ai-stack <command>
+
+Core:
+  up              Start low-idle core/control plane only
+  down            Stop the whole ai-os compose project
+  restart-core    Restart low-idle core/control plane
+  status          Show containers and GPU status
+
+Optional CPU/on-demand profiles:
+  study           Start assignment API
+  code            Start code intelligence API, CPU default model
+  voice           Start CPU STT/TTS
+  detect          Start CPU Florence detection/OCR
+
+GPU profiles:
+  coder           Start Qwen coder vLLM
+  hermes          Start Hermes vLLM
+  vision          Start Qwen VL vision vLLM
+  gen             Start ComfyUI + job worker
+  gpu-off         Stop all on-demand GPU/voice/media containers
+
+Examples:
+  ai-stack up
+  ai-stack coder
+  ai-stack gpu-off
+EOF
+}
+
+wait_url() {
+  local url="$1" name="$2" timeout="${3:-240}"
+  echo "Waiting for $name at $url ..."
+  for ((i=0; i<timeout; i+=2)); do
+    if curl -fsS "$url" >/dev/null 2>&1; then
+      echo "$name is ready."
+      return 0
+    fi
+    sleep 2
+  done
+  echo "$name did not become ready within ${timeout}s. Check logs."
+  return 1
+}
+
+case "${1:-}" in
+  up)
+    "${COMPOSE[@]}" up -d
+    ;;
+  down)
+    "${COMPOSE[@]}" down
+    ;;
+  restart-core)
+    "${COMPOSE[@]}" up -d --force-recreate ai-ollama ai-litellm ai-orchestrator
+    ;;
+  study)
+    "${COMPOSE[@]}" --profile study up -d ai-assignment-api
+    ;;
+  code)
+    "${COMPOSE[@]}" --profile code up -d ai-code-intel
+    ;;
+  voice)
+    "${COMPOSE[@]}" --profile voice up -d ai-stt ai-tts
+    ;;
+  detect)
+    "${COMPOSE[@]}" --profile detect up -d ai-detect
+    wait_url http://127.0.0.1:8006/healthz ai-detect 180
+    ;;
+  coder)
+    "${COMPOSE[@]}" --profile coder-gpu up -d ai-code-vllm
+    wait_url http://127.0.0.1:8010/v1/models ai-code-vllm 1200
+    ;;
+  hermes)
+    "${COMPOSE[@]}" --profile hermes-gpu up -d ai-hermes-vllm
+    wait_url http://127.0.0.1:8007/v1/models ai-hermes-vllm 1200
+    ;;
+  vision)
+    "${COMPOSE[@]}" --profile vision up -d ai-vision
+    wait_url http://127.0.0.1:8002/v1/models ai-vision 1200
+    ;;
+  gen)
+    "${COMPOSE[@]}" --profile gen up -d comfyui ai-job-worker
+    wait_url http://127.0.0.1:8188/ ai-comfyui 600
+    ;;
+  gpu-off)
+    docker stop \
+      ai-code-vllm ai-hermes-vllm ai-vision ai-comfyui \
+      hunyuanvideo media-router ai-tts-clone 2>/dev/null || true
+    ;;
+  status)
+    docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+    echo
+    nvidia-smi
+    ;;
+  *)
+    usage
+    exit 1
+    ;;
+esac

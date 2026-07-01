@@ -58,7 +58,7 @@ services:
   # -----------------------------
   rag-worker:
     build: services/rag-worker
-    container_name: ai-rag-worker
+    container_name: rag-worker
     restart: unless-stopped
     ports:
       - "127.0.0.1:9001:9001"

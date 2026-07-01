@@ -1,255 +1,70 @@
-# GPU + AI runtime layer.
-#
-# GPU invariant: at most one heavy-VRAM service active at a time.
-# The orchestrator's gpu_controller.py is the only thing that schedules
-# eviction (ai-comfyui and ai-hermes-vllm). Don't add `gpus: all` to a
-# new service without wiring it through the controller.
+# On-demand GPU/model-serving layer.
+# Every service in this file is profile-gated and restart:no so Docker Desktop
+# does not resurrect it at boot.
 
 services:
 
-  # -----------------------------
-  # OLLAMA — primary local LLM serving
-  # -----------------------------
-  ollama:
-    image: ollama/ollama:latest
-    container_name: ai-ollama
-    restart: unless-stopped
-    ports:
-      - "11434:11434"
-    gpus: all
-    environment:
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility
-      OLLAMA_HOST: 0.0.0.0:11434
-      OLLAMA_NUM_PARALLEL: 1
-      OLLAMA_MAX_LOADED_MODELS: 1
-      OLLAMA_KEEP_ALIVE: 5m
-      OLLAMA_FLASH_ATTENTION: 1
-      OLLAMA_CONTEXT_LENGTH: 65536
-      OLLAMA_GPU_OVERHEAD: 0
-      OLLAMA_LOAD_TIMEOUT: 10m
-      OLLAMA_DEBUG: INFO
-    volumes:
-      - ./data/ollama:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 20s
-      timeout: 10s
-      retries: 10
-      start_period: 30s
-    networks:
-      - ai-network
-
-  # -----------------------------
-  # AI-VISION — vLLM with Qwen2.5-VL-7B
-  # -----------------------------
-  ai-vision:
+  # Qwen coder backend — start only when you need heavy coding inference.
+  ai-code-vllm:
     image: vllm/vllm-openai:latest
-    container_name: ai-vision
+    container_name: ai-code-vllm
     restart: "no"
-    gpus: all
-    shm_size: "6g"
-    environment:
-      - NVIDIA_VISIBLE_DEVICES=all
-    command: >
-      Qwen/Qwen2.5-VL-7B-Instruct
-      --host 0.0.0.0
-      --port 8000
-      --max-model-len 4096
-      --gpu-memory-utilization ${VLLM_GPU_UTIL:-0.65}
-      --dtype ${VLLM_DTYPE:-float16}
-      --enforce-eager
-    ports:
-      - "8002:8000"
-    networks:
-      - ai-network
-
-  # -----------------------------
-  # COMFYUI — image gen, only runs under `--profile gen`.
-  # Built locally from services/comfyui/ on cu128 (Blackwell-ready).
-  # The bind mount supplies the ComfyUI source tree + models + workflows;
-  # the image is just the Python/CUDA/PyTorch runtime + an entrypoint
-  # that auto-detects the source layout.
-  # -----------------------------
-  comfyui:
-    build: services/comfyui
-    container_name: ai-comfyui
-    restart: "no"
-    profiles: ["gen"]
-    gpus: all
-    ports:
-      - "127.0.0.1:8188:8188"
-    environment:
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
-    volumes:
-      - ./data/comfyui:/comfyui
-      - ./comfyui/workflows:/comfyui/ComfyUI/user/default/workflows/curated:ro
-    depends_on:
-      ollama:
-        condition: service_healthy
-    networks:
-      - ai-network
-
-  # -----------------------------
-  # AI-DETECT — Florence-2 multimodal detection (caption, OD, OCR,
-  # phrase grounding, region proposal, dense caption).
-  # Base (~470 MB) is the default; upgrade to large (~1.6 GB) via env.
-  # -----------------------------
-  ai-detect:
-    build: services/detect
-    container_name: ai-detect
-    restart: "no"
-    gpus: all
-    ports:
-      - "127.0.0.1:8006:8000"
-    environment:
-      FLORENCE_MODEL: ${FLORENCE_MODEL:-microsoft/Florence-2-base}
-      FLORENCE_DEVICE: ${FLORENCE_DEVICE:-cuda}
-      FLORENCE_DTYPE: ${FLORENCE_DTYPE:-float16}
-      HF_HOME: /cache
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility
-    volumes:
-      - ./hf-cache:/cache
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 90s
-    networks:
-      - ai-network
-
-  # -----------------------------
-  # LITELLM — OpenAI-compatible gateway in front of ollama / vllm / cloud.
-  # Bound to host loopback only; internal services use http://ai-litellm:4000.
-  # -----------------------------
-  ai-litellm:
-    image: ghcr.io/berriai/litellm:main-latest
-    container_name: ai-litellm
-    restart: unless-stopped
-    ports:
-      - "4000:4000"
-    environment:
-      # Cloud passthrough requires OPENAI_API_KEY / ANTHROPIC_API_KEY in .env
-      # (legacy OPEN_API_KEY spelling is not picked up).
-      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-    volumes:
-      - ./litellm.config.yaml:/app/config.yaml:ro
-    command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
-    depends_on:
-      ollama:
-        condition: service_healthy
-    networks:
-      - ai-network
-
-  # -----------------------------
-  # ORCHESTRATOR — pydantic-ai agent host + GPU traffic controller.
-  # Routes all chat through ai-litellm; manages eviction of ai-comfyui.
-  # -----------------------------
-  ai-orchestrator:
-    build:
-      context: .
-      dockerfile: orchestrator/Dockerfile
-    container_name: ai-orchestrator
-    restart: unless-stopped
-    gpus: all
-    ports:
-      - "8001:8000"
-    environment:
-      # LiteLLM gateway — orchestrator talks to all models through here.
-      - LITELLM_BASE=http://ai-litellm:4000
-      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
-
-      # Voice services for /v1/voice/turn (Phase 3, step 3).
-      # Soft dependency: the chat path works even if these are down.
-      - STT_BASE=http://ai-stt:8000
-      - TTS_BASE=http://ai-tts:8000
-
-      # RAG worker for /v1/rag/{ingest,query} (Phase 4, step 3).
-      - RAG_BASE=http://ai-rag-worker:9001
-
-      # Detection (Phase 5, step 5).
-      - DETECT_BASE=http://ai-detect:8000
-
-      # Direct service URLs — kept for legacy code paths and the GPU controller.
-      - OLLAMA_BASE=http://ai-ollama:11434
-      - VISION_BASE=http://ai-vision:8000
-      - QDRANT_URL=http://ai-qdrant:6333
-
-      # GPU Controller config (evict ONLY comfyui)
-      - GPU_CONTROLLER_MODE=exclusive
-      - GPU_EVICT_CONTAINERS=ai-comfyui
-      - GPU_RESTORE_CONTAINERS=ai-comfyui
-      - GPU_EVICT_TIMEOUT_SEC=60
-      - GPU_RESTORE_TIMEOUT_SEC=120
-
-      # Episodic memory (Phase 4, step 3b). Stored under data/memory/
-      # on the host so SQLite + JSONL persist across container restarts.
-      - MEMORY_DB_PATH=/memory/episodic.sqlite
-      - MEMORY_EVENTS_PATH=/memory/events.jsonl
-      - MEMORY_LOG_CONTENT=${MEMORY_LOG_CONTENT:-1}
-
-      # Image generation (Phase 5, step 3): tools/imagegen.py reads
-      # workflow JSONs from a read-only bind of comfyui/workflows/.
-      - COMFY_URL=http://ai-comfyui:8188
-      # Public URL returned to clients in view_urls; reachable from
-      # outside the docker network.
-      - COMFY_PUBLIC_URL=${COMFY_PUBLIC_URL:-http://127.0.0.1:8188}
-      # Host-filesystem path to ComfyUI's output/. Default matches the
-      # nested data/comfyui/ComfyUI/ layout the cu128 image expects.
-      - COMFY_OUTPUT_HOST_DIR=${COMFY_OUTPUT_HOST_DIR:-data/comfyui/ComfyUI/output}
-      - WORKFLOWS_DIR=/workflows
-      - DEFAULT_WORKFLOW=${DEFAULT_WORKFLOW:-sd15_txt2img.json}
-
-      # Job system (Phase 6): NATS JetStream for async job dispatch + status.
-      - NATS_URL=nats://ai-nats:4222
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - ./data/memory:/memory
-      - ./comfyui/workflows:/workflows:ro
-    depends_on:
-      ai-litellm:
-        condition: service_started
-      ollama:
-        condition: service_healthy
-      qdrant:
-        condition: service_started
-      ai-nats:
-        condition: service_started
-    networks:
-      - ai-network
-
-  # -----------------------------
-  # AI-HERMES-VLLM — vLLM serving NousResearch/Hermes-3-Llama-3.1-8B
-  # with --tool-call-parser hermes so the Hermes agent framework receives
-  # real OpenAI tool_calls instead of JSON text output.
-  # Always-on; use `make gaming` to stop it when you need the GPU.
-  # First start downloads ~16 GB from HuggingFace into ./hf-cache.
-  # -----------------------------
-  ai-hermes-vllm:
-    image: vllm/vllm-openai:latest
-    container_name: ai-hermes-vllm
-    restart: "no"
+    profiles: ["coder-gpu", "gpu"]
     gpus: all
     shm_size: "8g"
     environment:
       - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
       - HF_HOME=/cache
       - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN:-}
     command: >
-      NousResearch/Hermes-3-Llama-3.1-8B
+      Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8
       --host 0.0.0.0
       --port 8000
-      --dtype ${VLLM_DTYPE:-bfloat16}
-      --max-model-len 65536
-      --gpu-memory-utilization ${VLLM_GPU_UTIL:-0.65}
+      --served-model-name local-coder-vllm
+      --trust-remote-code
+      --max-model-len ${CODER_MAX_MODEL_LEN:-4096}
+      --gpu-memory-utilization ${CODER_GPU_UTIL:-0.78}
+      --max-num-seqs ${CODER_MAX_NUM_SEQS:-1}
+      --max-num-batched-tokens ${CODER_MAX_BATCHED_TOKENS:-1024}
+      --enforce-eager
+    ports:
+      - "127.0.0.1:8010:8000"
+    volumes:
+      - ./hf-cache:/cache
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/v1/models', timeout=3); sys.exit(0)"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 1200s
+    networks:
+      - ai-network
+
+  # Hermes tool-calling backend — start only when you need Hermes specifically.
+  # Model: Qwen3-8B (Apache 2.0) — same <tool_call> tag format as Hermes-3, stronger backbone.
+  # No --kv-cache-dtype fp8: FP8 tensor cores are not exposed in WSL2 (dxgkrnl), emulation ~3x slower.
+  ai-hermes-vllm:
+    image: vllm/vllm-openai:latest
+    container_name: ai-hermes-vllm
+    restart: "no"
+    profiles: ["hermes-gpu", "gpu"]
+    gpus: all
+    shm_size: "8g"
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - HF_HOME=/cache
+      - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN:-}
+    command: >
+      Qwen/Qwen3-8B
+      --host 0.0.0.0
+      --port 8000
+      --dtype ${HERMES_DTYPE:-bfloat16}
+      --max-model-len ${HERMES_MAX_MODEL_LEN:-8192}
+      --gpu-memory-utilization ${HERMES_GPU_UTIL:-0.87}
       --enable-auto-tool-choice
       --tool-call-parser hermes
-      --kv-cache-dtype ${VLLM_CACHE:-fp8}
     ports:
       - "127.0.0.1:8007:8000"
     volumes:
@@ -263,6 +78,72 @@ services:
     networks:
       - ai-network
 
-# `ai-network` is declared in compose/base.yml; service-level references
-# above resolve via the merged config when both files are included.
+  # Vision LLM backend — GPU only, on demand.
+  ai-vision:
+    image: vllm/vllm-openai:latest
+    container_name: ai-vision
+    restart: "no"
+    profiles: ["vision", "gpu"]
+    gpus: all
+    shm_size: "6g"
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - HF_HOME=/cache
+    command: >
+      Qwen/Qwen2.5-VL-7B-Instruct
+      --host 0.0.0.0
+      --port 8000
+      --max-model-len ${VISION_MAX_MODEL_LEN:-4096}
+      --gpu-memory-utilization ${VISION_GPU_UTIL:-0.55}
+      --dtype ${VISION_DTYPE:-float16}
+      --enforce-eager
+    ports:
+      - "127.0.0.1:8002:8000"
+    volumes:
+      - ./hf-cache:/cache
+    networks:
+      - ai-network
 
+  # Detection/OCR — CPU by default. Slower, but it will not wake the 5090.
+  ai-detect:
+    build: services/detect
+    container_name: ai-detect
+    restart: "no"
+    profiles: ["detect", "vision"]
+    ports:
+      - "127.0.0.1:8006:8000"
+    environment:
+      FLORENCE_MODEL: ${FLORENCE_MODEL:-microsoft/Florence-2-base}
+      FLORENCE_DEVICE: ${FLORENCE_DEVICE:-cpu}
+      FLORENCE_DTYPE: ${FLORENCE_DTYPE:-float32}
+      HF_HOME: /cache
+      CUDA_VISIBLE_DEVICES: ""
+    volumes:
+      - ./hf-cache:/cache
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    networks:
+      - ai-network
+
+  # ComfyUI — image generation, GPU only, on demand.
+  comfyui:
+    build: services/comfyui
+    container_name: ai-comfyui
+    restart: "no"
+    profiles: ["gen", "gpu"]
+    gpus: all
+    ports:
+      - "127.0.0.1:8188:8188"
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
+    volumes:
+      - ./data/comfyui:/comfyui
+      - ./comfyui/workflows:/comfyui/ComfyUI/user/default/workflows/curated:ro
+    networks:
+      - ai-network

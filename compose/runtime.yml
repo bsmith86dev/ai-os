@@ -1,0 +1,139 @@
+# Runtime/control plane.
+# CPU-safe by default. This file intentionally contains no `gpus: all`.
+
+services:
+
+  # -----------------------------
+  # OLLAMA — CPU-safe always-on daemon.
+  # Models load on first request and unload quickly. For high-performance GPU
+  # inference, start a vLLM profile instead of letting Ollama occupy VRAM all day.
+  # -----------------------------
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ai-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-1}
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-1m}
+      OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-8192}
+      OLLAMA_LOAD_TIMEOUT: ${OLLAMA_LOAD_TIMEOUT:-10m}
+      OLLAMA_DEBUG: ${OLLAMA_DEBUG:-INFO}
+      # Do not expose CUDA to default Ollama. This keeps the 5090 idle after boot.
+      CUDA_VISIBLE_DEVICES: ""
+    volumes:
+      - ./data/ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 20s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+    networks:
+      - ai-network
+
+  # -----------------------------
+  # LITELLM — OpenAI-compatible gateway.
+  # CPU-safe. Routes may point at stopped profile services; start those profiles
+  # before selecting the corresponding model.
+  # -----------------------------
+  ai-litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    container_name: ai-litellm
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - ./litellm.config.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks:
+      - ai-network
+
+  # -----------------------------
+  # MEDIA ROUTER
+  # -----------------------------
+  media-router:
+    image: python:3.11-slim
+    container_name: media-router
+    working_dir: /app
+    volumes:
+      - ./app:/app
+    command: >
+      bash -c "pip install fastapi uvicorn httpx &&
+               uvicorn router:app --host 0.0.0.0 --port 8080"
+    ports:
+      - "8080:8080"
+    networks:
+      - ai-media-net
+  # -----------------------------
+  # ORCHESTRATOR — agent host + lifecycle controller.
+  # CPU-only. It can control Docker through the socket, but it does not need CUDA.
+  # -----------------------------
+  ai-orchestrator:
+    build:
+      context: .
+      dockerfile: orchestrator/Dockerfile
+    container_name: ai-orchestrator
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8001:8000"
+    environment:
+      - LITELLM_BASE=http://ai-litellm:4000
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
+
+      # Optional services. These can be down until their profiles are started.
+      - STT_BASE=http://ai-stt:8000
+      - TTS_BASE=http://ai-tts:8000
+      - DETECT_BASE=http://ai-detect:8000
+      - VISION_BASE=http://ai-vision:8000
+      - COMFY_URL=http://ai-comfyui:8188
+      - COMFY_PUBLIC_URL=${COMFY_PUBLIC_URL:-http://127.0.0.1:8188}
+      - COMFY_OUTPUT_HOST_DIR=${COMFY_OUTPUT_HOST_DIR:-data/comfyui/ComfyUI/output}
+      - WORKFLOWS_DIR=/workflows
+      - DEFAULT_WORKFLOW=${DEFAULT_WORKFLOW:-sd15_txt2img.json}
+
+      # Always-on low-resource services.
+      - RAG_BASE=http://rag-worker:9001
+      - GRAPH_MEMORY_BASE=http://ai-graph-memory:9002
+      - CIE_BASE=http://ai-causal-engine:9003
+      - OLLAMA_BASE=http://ai-ollama:11434
+      - QDRANT_URL=http://ai-qdrant:6333
+      - NATS_URL=nats://ai-nats:4222
+
+      # Do not auto-restore GPU services. On-demand means explicit start, idle stop.
+      - GPU_CONTROLLER_MODE=exclusive
+      - GPU_EVICT_CONTAINERS=ai-code-vllm,ai-hermes-vllm,ai-vision,ai-comfyui
+      - GPU_RESTORE_CONTAINERS=
+      - GPU_EVICT_TIMEOUT_SEC=60
+      - GPU_RESTORE_TIMEOUT_SEC=0
+
+      - MEMORY_DB_PATH=/memory/episodic.sqlite
+      - MEMORY_EVENTS_PATH=/memory/events.jsonl
+      - MEMORY_LOG_CONTENT=${MEMORY_LOG_CONTENT:-1}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data/memory:/memory
+      - ./comfyui/workflows:/workflows:ro
+    depends_on:
+      ai-litellm:
+        condition: service_started
+      qdrant:
+        condition: service_started
+      ai-nats:
+        condition: service_started
+    networks:
+      - ai-network
+
+networks:
+  ai-media-net:
+    external: true

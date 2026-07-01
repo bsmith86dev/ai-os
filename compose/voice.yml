@@ -1,27 +1,22 @@
-# Voice I/O services. STT first; TTS will join in a follow-up commit.
-#
-# The faster-whisper service uses ~2-3 GB VRAM at large-v3, so it does
-# NOT need to compete with ollama/vllm via the GPU controller. It can
-# stay resident alongside whichever LLM is loaded.
+# On-demand voice I/O.
+# CPU by default. This prevents STT/TTS from occupying VRAM after boot.
 
 services:
 
   ai-stt:
     build: services/stt
     container_name: ai-stt
-    restart: unless-stopped
-    gpus: all
+    restart: "no"
+    profiles: ["voice"]
     ports:
       - "127.0.0.1:8003:8000"
     environment:
-      WHISPER_MODEL: ${WHISPER_MODEL:-large-v3}
-      WHISPER_DEVICE: ${WHISPER_DEVICE:-cuda}
-      WHISPER_COMPUTE: ${WHISPER_COMPUTE:-float16}
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-cpu}
+      WHISPER_COMPUTE: ${WHISPER_COMPUTE:-int8}
       HF_HOME: /cache
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      CUDA_VISIBLE_DEVICES: ""
     volumes:
-      # Reuse the project-wide HF cache so model weights download once.
       - ./hf-cache:/cache
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
@@ -32,25 +27,18 @@ services:
     networks:
       - ai-network
 
-  # -----------------------------
-  # AI-TTS — Kokoro-82M (no voice cloning).
-  # ~330 MB model, fits easily alongside other GPU services.
-  # XTTS-v2 voice cloning is in a separate, consent-gated service
-  # (CONSENT_VOICE_CLONE=1 + per-subject token) — added later.
-  # -----------------------------
   ai-tts:
     build: services/tts
     container_name: ai-tts
-    restart: unless-stopped
-    gpus: all
+    restart: "no"
+    profiles: ["voice"]
     ports:
       - "127.0.0.1:8004:8000"
     environment:
       KOKORO_LANG: ${KOKORO_LANG:-a}
       KOKORO_VOICE: ${KOKORO_VOICE:-af_bella}
       HF_HOME: /cache
-      NVIDIA_VISIBLE_DEVICES: all
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      CUDA_VISIBLE_DEVICES: ""
     volumes:
       - ./hf-cache:/cache
     healthcheck:

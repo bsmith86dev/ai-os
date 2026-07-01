@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 import uuid
 import shutil
 from pathlib import Path
@@ -35,6 +36,11 @@ class IngestPathRequest(BaseModel):
 class SearchRequest(BaseModel):
     query: str
     limit: int = 5
+
+class IngestTextRequest(BaseModel):
+    text: str
+    source_name: str = "memory"
+    metadata: dict = {}
 
 # Init
 print(f"Loading embedding model: {EMBED_MODEL}...")
@@ -104,6 +110,7 @@ def upsert_chunks(chunks: List[str], source_name: str, source_path: str) -> int:
                     "source_path": source_path,
                     "chunk_index": idx,
                     "total_chunks": len(chunks),
+                    "created_at": time.time(),
                 },
             )
         )
@@ -231,13 +238,47 @@ def search(request: SearchRequest):
     for h in hits:
         payload = h.payload or {}
         results.append({
+            "id": str(h.id),
             "score": h.score,
             "text": payload.get("text", "")[:500],
             "source_name": payload.get("source_name", ""),
+            "type": payload.get("type", "document"),
             "chunk_index": payload.get("chunk_index", 0),
+            "created_at": payload.get("created_at"),
         })
     
     return {"query": request.query, "limit": request.limit, "results": results}
+
+@app.post("/ingest_text")
+def ingest_text(request: IngestTextRequest):
+    """Embed and upsert a raw text snippet with arbitrary metadata.
+
+    Used by the orchestrator's fusion memory layer to persist short
+    memories (job summaries, notes, decisions) without writing a file.
+    Returns the qdrant point id so callers can cross-reference it.
+    """
+    text = request.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text required")
+
+    vector = embedder.encode([text], show_progress_bar=False)[0]
+    point_id = str(uuid.uuid4())
+    payload = {
+        "text": text,
+        "source_name": request.source_name,
+        "type": request.metadata.get("type", "memory"),
+        "created_at": time.time(),
+    }
+    # Merge caller metadata without clobbering the reserved keys above.
+    for k, v in request.metadata.items():
+        payload.setdefault(k, v)
+
+    qdrant.upsert(
+        collection_name=COLLECTION,
+        points=[PointStruct(id=point_id, vector=vector.tolist(), payload=payload)],
+    )
+    return {"status": "success", "id": point_id, "source_name": request.source_name}
+
 
 @app.get("/stats")
 def stats():

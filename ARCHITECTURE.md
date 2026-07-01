@@ -131,6 +131,17 @@ Image and video generation are long-running (5–60s). Previously they blocked t
 
 **Single-GPU caveat**: With one GPU, jobs serialize (max_ack_pending=1) regardless of worker replica count. Multiple workers buy crash resilience + non-GPU parallelism (provenance, post-processing), not throughput. True parallel inference needs a second GPU.
 
+## Memory layer (Phase 7): fusion (vector + graph + recency)
+
+The stack already had **semantic** memory (qdrant + `services/rag-worker`) and **episodic** memory (`orchestrator/memory/` SQLite turns + JSONL events). Phase 7 adds the missing **structural** half and unifies all three into one recall pipeline.
+
+- **Graph memory** (`services/graph-memory`, port 9002, CPU-only): a FastAPI service over a SQLite graph (`nodes`/`edges`). On `/ingest` it asks the LiteLLM gateway (default `local-hermes`) to extract entities + relations and upserts them — re-ingesting a concept reinforces its node/edges (importance, mentions, edge weight) instead of duplicating. Exposes `/neighbors`, `/expand` (multi-hop BFS), `/search` (lexical seed lookup). No GPU footprint: extraction is delegated to ai-litellm, preserving the single-heavy-VRAM-service invariant.
+- **Vector writeback**: `services/rag-worker` gained `/ingest_text` so short snippets (job summaries, notes) can be embedded + upserted without a file.
+- **Fusion engine** (`orchestrator/memory/fusion.py`): the orchestrator *is* the decision layer, so fusion lives here rather than in its own container. `run_fusion(query)` = vector recall (rag-worker) + graph expansion (graph-memory) + exponential **recency decay**, merged and reranked by a weighted blend (`FUSION_W_*` envs). `write_memory(text)` dual-writes to both stores, best-effort.
+- **Public surface**: `POST /v1/memory/ingest`, `POST /v1/memory/retrieve`, `GET /v1/memory/graph/{neighbors/{id},stats}`.
+- **Job writeback**: the job-worker calls the internal `POST /internal/memory/job` after each job (gated by `params.memory_write`, default on). Successful jobs are recorded as an episodic turn **and** committed to fusion memory; failures stay in episodic/event logs only.
+- **Obsidian sync**: `scripts/obsidian_sync.py` walks a vault and pushes notes through `/v1/memory/ingest` (incremental via an in-vault state file). Operational script, not a service — schedule it if you want continuous sync.
+
 ## API surface (target)
 
 All HTTP, OpenAI-compatible where possible:

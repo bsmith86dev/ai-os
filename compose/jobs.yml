@@ -1,6 +1,6 @@
-# NATS + JetStream — durable job queue + state store.
-# Job system (Phase 6): supports async image/video generation via orchestrator workers.
-# JetStream persists to ./data/nats so jobs and lease state survive restarts.
+# NATS + optional job worker.
+# NATS is tiny and can stay always-on. The worker is profile-gated so image/video
+# job execution only starts when the generation stack is enabled.
 
 services:
 
@@ -21,12 +21,11 @@ services:
     networks:
       - ai-network
 
-  # Job worker — executes async image/video generation jobs.
-  # Stateless; can be scaled to N replicas.
   ai-job-worker:
     build: services/job-worker
     container_name: ai-job-worker
-    restart: unless-stopped
+    restart: "no"
+    profiles: ["jobs", "gen"]
     environment:
       - NATS_URL=nats://ai-nats:4222
       - ORCH_INTERNAL_URL=http://ai-orchestrator:8000

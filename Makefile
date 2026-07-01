@@ -140,6 +140,8 @@ gaming:
 ai:
 	@echo "Restoring AI stack..."
 	docker start ai-ollama ai-hermes-vllm ai-detect || true
-	@echo "Hermes vLLM ready in ~45s (model cached in hf-cache)."
+	@echo "Restarting orchestrator to reset GPU controller state..."
+	docker restart ai-orchestrator
+	@echo "Ready. Orchestrator will wait for hermes-vllm and ollama before serving (allow ~2 min)."
 
 .SILENT: help status

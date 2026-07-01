@@ -30,7 +30,15 @@ from pydantic import BaseModel
 from agents import AGENTS
 from gpu_controller import GPUTrafficController
 from jobs import Job, JobBus, JobStatus, JobType
-from memory import init_qdrant, log_event, recent_turns, record_turn, tail_events
+from memory import (
+    init_qdrant,
+    log_event,
+    recent_turns,
+    record_turn,
+    run_fusion,
+    tail_events,
+    write_memory,
+)
 from permissions import PermissionDenied
 from tools import generate_image
 
@@ -38,8 +46,10 @@ LITELLM_BASE = os.getenv("LITELLM_BASE", "http://ai-litellm:4000")
 LITELLM_MASTER_KEY = os.getenv("LITELLM_MASTER_KEY", "")
 STT_BASE = os.getenv("STT_BASE", "http://ai-stt:8000")
 TTS_BASE = os.getenv("TTS_BASE", "http://ai-tts:8000")
-RAG_BASE = os.getenv("RAG_BASE", "http://ai-rag-worker:9001")
+RAG_BASE = os.getenv("RAG_BASE", "http://rag-worker:9001")
 DETECT_BASE = os.getenv("DETECT_BASE", "http://ai-detect:8000")
+GRAPH_MEMORY_BASE = os.getenv("GRAPH_MEMORY_BASE", "http://ai-graph-memory:9002")
+CIE_BASE = os.getenv("CIE_BASE", "http://ai-causal-engine:9003")
 
 gpu = GPUTrafficController()
 bus = JobBus()
@@ -618,6 +628,143 @@ def rag_stats():
     if r.status_code != 200:
         raise HTTPException(r.status_code, r.text[:500])
     return r.json()
+
+
+# ----------------------------------------------------------------------
+# Fusion memory (Phase 7): the orchestrator is the decision layer, so it
+# owns the public /v1/memory surface. Reads fuse vector recall (rag-worker)
+# with graph expansion (graph-memory) + recency decay; writes dual-write to
+# both stores. See orchestrator/memory/fusion.py.
+# ----------------------------------------------------------------------
+
+
+class MemoryIngestRequest(BaseModel):
+    text: str
+    metadata: dict = {}
+
+
+class MemoryRetrieveRequest(BaseModel):
+    query: str
+    limit: int = 10
+    hops: int = 1
+
+
+@app.post("/v1/memory/ingest")
+def memory_ingest(req: MemoryIngestRequest):
+    """Dual-write a memory: embed snippet (vector) + extract graph (graph)."""
+    result = write_memory(req.text, req.metadata)
+    if not result.get("ok"):
+        log_event("memory_ingest_partial", detail=result)
+    return result
+
+
+@app.post("/v1/memory/retrieve")
+def memory_retrieve(req: MemoryRetrieveRequest):
+    """Fused recall: vector + graph + recency, merged and reranked."""
+    return run_fusion(req.query, limit=req.limit, hops=req.hops)
+
+
+@app.get("/v1/memory/graph/neighbors/{node_id}")
+def memory_graph_neighbors(node_id: str):
+    """Pass-through to graph-memory: one-hop dependency view for a node."""
+    try:
+        r = requests.get(f"{GRAPH_MEMORY_BASE}/neighbors/{node_id}", timeout=15)
+    except Exception as e:
+        raise HTTPException(502, f"graph-memory unreachable: {e}")
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, r.text[:500])
+    return r.json()
+
+
+@app.get("/v1/memory/graph/stats")
+def memory_graph_stats():
+    """Graph size (node/edge counts) from graph-memory."""
+    try:
+        r = requests.get(f"{GRAPH_MEMORY_BASE}/stats", timeout=10)
+    except Exception as e:
+        raise HTTPException(502, f"graph-memory unreachable: {e}")
+    if r.status_code != 200:
+        raise HTTPException(r.status_code, r.text[:500])
+    return r.json()
+
+
+class JobMemoryRequest(BaseModel):
+    job_id: str
+    type: str
+    status: str
+    prompt: str = ""
+    summary: str = ""
+    model: str | None = None
+    meta: dict = {}
+
+
+def _cie_event(event_type: str, component: str, payload: dict, severity: str = "low") -> None:
+    """Fire-and-forget: send a typed event to the Causal Incident Engine."""
+    try:
+        requests.post(
+            f"{CIE_BASE}/event",
+            json={
+                "type": event_type,
+                "source": "orchestrator",
+                "component": component,
+                "severity": severity,
+                "payload": payload,
+            },
+            timeout=5,
+        )
+    except Exception:
+        pass  # CIE is enhancement-only; never block the caller
+
+
+@app.post("/internal/memory/job")
+def internal_memory_job(req: JobMemoryRequest):
+    """Memory writeback hook called by the job worker after a job finishes.
+
+    Records the job as an episodic turn and dual-writes a compact summary
+    into fusion memory so future jobs/agents can recall prior work. Also
+    forwards a typed event to the CIE so job outcomes become incidents.
+    Internal only (not exposed publicly); best-effort, never blocks the worker.
+    """
+    record_turn(
+        kind="job",
+        actor="job-worker",
+        model=req.model,
+        input_text=req.prompt,
+        output_text=req.summary,
+        meta={"job_id": req.job_id, "type": req.type, "status": req.status, **req.meta},
+    )
+
+    # Forward to the Causal Incident Engine in a background thread.
+    cie_type = f"job.{req.status}"
+    cie_severity = "medium" if req.status == "error" else "low"
+    threading.Thread(
+        target=_cie_event,
+        args=(cie_type, f"ai-job-worker:{req.type}", {
+            "job_id": req.job_id,
+            "type": req.type,
+            "status": req.status,
+            "prompt": req.prompt,
+            "summary": req.summary,
+            **req.meta,
+        }, cie_severity),
+        daemon=True,
+    ).start()
+
+    # Only commit successful work to long-term fusion memory; failed jobs
+    # stay in episodic/event logs but don't pollute the knowledge graph.
+    if req.status != "done":
+        return {"ok": True, "stored": False, "reason": f"status={req.status}"}
+
+    text = f"Job {req.type} ({req.job_id}): {req.prompt}\nResult: {req.summary}".strip()
+    result = write_memory(
+        text,
+        metadata={
+            "type": "job",
+            "source_name": f"job:{req.type}",
+            "job_id": req.job_id,
+        },
+    )
+    return {"ok": result.get("ok", False), "stored": True, "detail": result}
 
 
 # ----------------------------------------------------------------------

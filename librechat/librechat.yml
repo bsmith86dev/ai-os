@@ -11,12 +11,12 @@ endpoints:
       baseURL: http://ai-orchestrator:8000/v1
       apiKey: dummy
       models:
-        default: ["local-llm", "local-coder", "local-vision"]
+        default: ["local-hermes", "local-llm", "local-coder", "local-vision"]
         fetch: false
       titleConvo: true
-      titleModel: local-llm
+      titleModel: local-hermes
       summarize: false
-      summaryModel: local-llm
+      summaryModel: local-hermes
       forcePrompt: false
 
 # Pin a default spec so post-restart chats land on the working "Local AI"
@@ -25,9 +25,14 @@ endpoints:
 modelSpecs:
   prioritize: true
   list:
+    - name: "local-hermes"
+      label: "Local Hermes (GPU — Hermes 3 8B)"
+      default: true
+      preset:
+        endpoint: "Local AI"
+        model: "local-hermes"
     - name: "local-llm"
       label: "Local LLM (Qwen 2.5 14B)"
-      default: true
       preset:
         endpoint: "Local AI"
         model: "local-llm"

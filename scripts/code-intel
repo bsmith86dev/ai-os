@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# code-intel — CLI helper for the Code Intelligence Service (http://localhost:9005)
+#
+# Usage:
+#   code-intel ingest   <project> [workspace-subfolder]
+#   code-intel query    <project> "<question>"
+#   code-intel explain  <project> "<issue to explain>"
+#   code-intel trace    <project> "<scenario to trace>"
+#   code-intel graph    <project>
+#   code-intel files    <project>
+#   code-intel delete   <project>
+#   code-intel status
+#   code-intel health
+
+set -euo pipefail
+
+API="${CIS_API:-http://localhost:9005}"
+KEY="${CIS_API_KEY:-}"
+JQ="${JQ:-jq}"
+
+_die() { echo "error: $*" >&2; exit 1; }
+
+# Build header array once — avoids word-splitting the key value across arguments
+_H=()
+[[ -n "$KEY" ]] && _H=(-H "X-API-Key: $KEY")
+
+_jq_or_cat() {
+  if command -v "$JQ" &>/dev/null; then
+    "$JQ" '.' 2>/dev/null || cat
+  else
+    cat
+  fi
+}
+
+_jq_field() {
+  local field="$1"
+  if command -v "$JQ" &>/dev/null; then
+    "$JQ" -r ".$field" 2>/dev/null || cat
+  else
+    cat
+  fi
+}
+
+_json_str() {
+  # portable JSON-encode a string using python3
+  python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))'
+}
+
+cmd="${1:-help}"; shift || true
+
+case "$cmd" in
+
+  ingest)
+    project="${1:?project name required}"
+    path="${2:-$project}"
+    curl -s "${_H[@]}" -X POST "$API/code/ingest" \
+      -H "Content-Type: application/json" \
+      -d "{\"project\":\"$project\",\"path\":\"$path\"}" | _jq_or_cat
+    ;;
+
+  query)
+    project="${1:?project required}"
+    question="${2:?question required}"
+    curl -s "${_H[@]}" -X POST "$API/code/query" \
+      -H "Content-Type: application/json" \
+      -d "{\"question\":$(echo "$question" | _json_str),\"project\":\"$project\"}" \
+      | _jq_field "answer"
+    ;;
+
+  explain)
+    project="${1:?project required}"
+    issue="${2:?issue description required}"
+    curl -s "${_H[@]}" -X POST "$API/code/explain" \
+      -H "Content-Type: application/json" \
+      -d "{\"question\":$(echo "$issue" | _json_str),\"project\":\"$project\"}" \
+      | _jq_field "explanation"
+    ;;
+
+  trace)
+    project="${1:?project required}"
+    scenario="${2:?scenario required}"
+    curl -s "${_H[@]}" -X POST "$API/code/trace" \
+      -H "Content-Type: application/json" \
+      -d "{\"question\":$(echo "$scenario" | _json_str),\"project\":\"$project\"}" \
+      | _jq_field "trace"
+    ;;
+
+  graph)
+    project="${1:?project required}"
+    curl -s "${_H[@]}" "$API/code/graph/$project" | _jq_or_cat
+    ;;
+
+  files)
+    project="${1:?project required}"
+    curl -s "${_H[@]}" "$API/code/files/$project" | _jq_or_cat
+    ;;
+
+  delete)
+    project="${1:?project required}"
+    curl -s "${_H[@]}" -X DELETE "$API/code/project/$project" | _jq_or_cat
+    ;;
+
+  status)
+    curl -s "${_H[@]}" "$API/status" | _jq_or_cat
+    ;;
+
+  health)
+    curl -s "$API/health" | _jq_or_cat
+    ;;
+
+  help|--help|-h)
+    sed -n '2,/^set /p' "$0" | grep '^#' | sed 's/^# \?//'
+    ;;
+
+  *)
+    echo "Unknown command: $cmd. Run: code-intel help" >&2
+    exit 1
+    ;;
+
+esac

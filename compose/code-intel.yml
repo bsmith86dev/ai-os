@@ -1,0 +1,32 @@
+# Code Intelligence Service — optional CPU service.
+# Start with: docker compose --profile code up -d ai-code-intel
+
+services:
+
+  ai-code-intel:
+    build: services/code-intelligence-api
+    container_name: ai-code-intel
+    restart: "no"
+    profiles: ["code"]
+    ports:
+      - "127.0.0.1:9005:9005"
+    environment:
+      - RAG_BASE=http://rag-worker:9001
+      - LITELLM_BASE=http://ai-litellm:4000
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
+      # CPU-safe default. Override to local-coder-vllm/local-coder after starting coder-gpu.
+      - CIS_LLM_MODEL=${CIS_LLM_MODEL:-local-llm}
+      # Required (no dev-mode fallback) — an empty key would leave /code/* unauthenticated.
+      - CIS_API_KEY=${CIS_API_KEY:?set CIS_API_KEY in .env}
+      - DATA_DIR=/data
+      - WORKSPACE=/workspace
+    volumes:
+      - ./data/code-intel:/data
+      - ./workspace:/workspace:ro
+    depends_on:
+      rag-worker:
+        condition: service_started
+      ai-litellm:
+        condition: service_started
+    networks:
+      - ai-network

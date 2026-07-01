@@ -2,20 +2,27 @@
 # Models declared here are reachable as `<model_name>` via the OpenAI-compatible
 # /v1/chat/completions endpoint at http://ai-litellm:4000 (internal) or
 # http://127.0.0.1:4000 (host loopback only).
+#
+# GPU lane mapping (enforced by orchestrator/gpu_controller.py):
+#   LLM    — local-hermes, local-hermes-ollama, local-llm
+#   VISION — local-vision  (Qwen2.5-VL-7B via vLLM, fast)
+#   CODER  — local-coder, local-reasoner, local-agent, local-vision-heavy
+#   IMAGEGEN — ComfyUI (bypasses LiteLLM, called directly by tools/imagegen.py)
 
 model_list:
-  - model_name: local-agent
-    litellm_params:
-      model: ollama/gpt-oss:20b
-      api_base: http://ai-ollama:11434
 
+  # ------------------------------------------------------------------
+  # LLM lane — hermes-vllm stays resident alongside Ollama.
+  # Model: Qwen/Qwen3-8B at BF16 (~16.5 GB VRAM, gpu-util 0.87).
+  # Uses --tool-call-parser hermes (Qwen3 emits the same <tool_call> tags).
+  # ------------------------------------------------------------------
   - model_name: local-hermes
     litellm_params:
-      model: openai/NousResearch/Hermes-3-Llama-3.1-8B
+      model: openai/Qwen/Qwen3-8B
       api_base: http://ai-hermes-vllm:8000/v1
-      api_key: "none"  # vLLM has no auth; LiteLLM's openai-type provider requires a non-empty value
+      api_key: "none"
     model_info:
-      max_input_tokens: 65536
+      max_input_tokens: 8192
       max_output_tokens: 4096
 
   - model_name: local-hermes-ollama
@@ -28,9 +35,38 @@ model_list:
       model: ollama/qwen2.5:14b
       api_base: http://ai-ollama:11434
 
+  # ------------------------------------------------------------------
+  # VISION lane — Qwen2.5-VL-7B via vLLM (fast, 7B).
+  # Ollama and hermes-vllm are stopped when this lane is active.
+  # ------------------------------------------------------------------
+  - model_name: local-vision
+    litellm_params:
+      model: openai/Qwen/Qwen2.5-VL-7B-Instruct
+      api_base: http://ai-vision:8000/v1
+      api_key: "none"
+    model_info:
+      max_input_tokens: 4096
+      max_output_tokens: 2048
+
+  # ------------------------------------------------------------------
+  # CODER lane — hermes-vllm is evicted so Ollama gets the full GPU.
+  # Use for models too large to share the GPU with hermes-vllm.
+  # ------------------------------------------------------------------
+  # Hermes-4-14B (NousResearch, Apache 2.0) — full-GPU tool-calling model.
+  # Requires ~28 GB BF16; Ollama must be evicted first by the GPU controller.
+  # Start via: docker compose --profile coder-gpu up -d ai-code-vllm
+  # (wire ai-hermes-pro-vllm service when you add the Phase-2 eviction path)
+  - model_name: local-hermes-pro
+    litellm_params:
+      model: openai/NousResearch/Hermes-4-14B
+      api_base: http://ai-hermes-pro-vllm:8000/v1
+      api_key: "none"
+    model_info:
+      max_input_tokens: 32768
+      max_output_tokens: 8192
   - model_name: local-coder
     litellm_params:
-      model: ollama/qwen3-coder-next
+      model: ollama/qwen3-coder:30b
       api_base: http://ai-ollama:11434
 
   - model_name: local-reasoner
@@ -38,7 +74,12 @@ model_list:
       model: ollama/deepseek-r1:32b
       api_base: http://ai-ollama:11434
 
-  - model_name: local-vision
+  - model_name: local-agent
+    litellm_params:
+      model: ollama/gpt-oss:20b
+      api_base: http://ai-ollama:11434
+
+  - model_name: local-vision-heavy
     litellm_params:
       model: ollama/qwen3-vl:30b
       api_base: http://ai-ollama:11434

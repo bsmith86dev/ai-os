@@ -399,8 +399,8 @@ def has_service(name: str) -> bool:
 # Use ai-network (Brandon's network name)
 net_name = "ai-network"
 
-# Insert ai-rag-worker service if missing
-if not has_service("ai-rag-worker"):
+# Insert rag-worker service if missing
+if not has_service("rag-worker"):
     m = re.search(r"(?m)^services:\s*$", s)
     if not m:
         raise SystemExit("No top-level 'services:' found in docker-compose.yml")
@@ -412,9 +412,9 @@ if not has_service("ai-rag-worker"):
         insert_pos = m_end.start()
 
     service = f"""
-  ai-rag-worker:
+  rag-worker:
     build: ./rag-worker
-    container_name: ai-rag-worker
+    container_name: rag-worker
     restart: unless-stopped
     environment:
       - QDRANT_URL=http://ai-qdrant:6333
@@ -433,9 +433,9 @@ if not has_service("ai-rag-worker"):
       - {net_name}
 """
     s = s[:insert_pos].rstrip() + "\n" + service + "\n" + s[insert_pos:].lstrip()
-    print("[OK] Added ai-rag-worker service")
+    print("[OK] Added rag-worker service")
 else:
-    print("[SKIP] ai-rag-worker service already exists")
+    print("[SKIP] rag-worker service already exists")
 
 # Add ./rag mount to ai-n8n if not present
 if has_service("ai-n8n"):
@@ -468,7 +468,7 @@ echo ""
 echo "Next steps:"
 echo ""
 echo "1. Build and start the RAG worker:"
-echo "   docker compose up -d --build ai-rag-worker"
+echo "   docker compose up -d --build rag-worker"
 echo ""
 echo "2. Check health:"
 echo "   curl http://localhost:9001/health"

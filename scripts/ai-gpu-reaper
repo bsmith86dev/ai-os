@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+GPU_CONTAINERS=(
+  ai-code-vllm
+  ai-hermes-vllm
+  ai-vision
+  ai-comfyui
+  hunyuanvideo
+  ai-tts-clone
+)
+
+IDLE_FILE="/tmp/ai-gpu-idle-since"
+IDLE_MINUTES="${AI_GPU_IDLE_MINUTES:-20}"
+UTIL_THRESHOLD="${AI_GPU_UTIL_THRESHOLD:-5}"
+
+running_any=false
+for c in "${GPU_CONTAINERS[@]}"; do
+  if docker ps --format '{{.Names}}' | grep -qx "$c"; then
+    running_any=true
+    break
+  fi
+done
+
+if [ "$running_any" = false ]; then
+  rm -f "$IDLE_FILE"
+  exit 0
+fi
+
+gpu_util="$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits | head -n1 | tr -d ' ')"
+
+if [ "${gpu_util:-0}" -le "$UTIL_THRESHOLD" ]; then
+  if [ ! -f "$IDLE_FILE" ]; then
+    date +%s > "$IDLE_FILE"
+    exit 0
+  fi
+
+  idle_since="$(cat "$IDLE_FILE")"
+  now="$(date +%s)"
+  idle_seconds=$((now - idle_since))
+  idle_limit=$((IDLE_MINUTES * 60))
+
+  if [ "$idle_seconds" -ge "$idle_limit" ]; then
+    echo "GPU idle for ${IDLE_MINUTES} minutes. Stopping GPU containers..."
+    docker stop "${GPU_CONTAINERS[@]}" 2>/dev/null || true
+    rm -f "$IDLE_FILE"
+  fi
+else
+  rm -f "$IDLE_FILE"
+fi

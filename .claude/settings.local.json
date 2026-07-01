@@ -3,7 +3,18 @@
     "allow": [
       "Read(///wsl$/NVIDIA-Workbench/home/workbench/**)",
       "Bash(LIBRECHAT_JWT_SECRET=t LIBRECHAT_JWT_REFRESH_SECRET=t docker compose --profile gen config -q)",
-      "Bash(LIBRECHAT_JWT_SECRET=t LIBRECHAT_JWT_REFRESH_SECRET=t docker compose --profile gen config)"
+      "Bash(LIBRECHAT_JWT_SECRET=t LIBRECHAT_JWT_REFRESH_SECRET=t docker compose --profile gen config)",
+      "Bash(ls --color=never /home/workbench/ai-os/orchestrator 2>/dev/null; echo \"---agents---\"; ls --color=never /home/workbench/ai-os/orchestrator/agents 2>/dev/null; echo \"---tools---\"; ls --color=never /home/workbench/ai-os/orchestrator/tools 2>/dev/null; echo \"---rag-worker---\"; ls --color=never /home/workbench/ai-os/rag-worker 2>/dev/null; echo \"---bench---\"; ls --color=never /home/workbench/ai-os/bench 2>/dev/null; echo \"---safety---\"; ls --color=never /home/workbench/ai-os/safety 2>/dev/null; echo \"---docs---\"; ls --color=never /home/workbench/ai-os/docs 2>/dev/null)",
+      "Bash(wsl -d NVIDIA-Workbench -- ls -la /home/workbench/ai-os)"
     ]
+  },
+  "enabledPlugins": {
+    "frontend-design@claude-plugins-official": true,
+    "superpowers@claude-plugins-official": true,
+    "context7@claude-plugins-official": true,
+    "firecrawl@claude-plugins-official": true,
+    "feature-dev@claude-plugins-official": true,
+    "skill-creator@claude-plugins-official": true,
+    "code-review@claude-plugins-official": true
   }
 }

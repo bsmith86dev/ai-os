@@ -1,36 +1,38 @@
-# ai-os top-level compose. The actual service definitions live under
-# compose/, split by concern. Use `include` (Compose 2.20+) so a plain
-# `docker compose up` still loads everything.
+# ai-os top-level compose — low-idle, on-demand GPU split.
 #
-# Layout:
-#   compose/base.yml          — proxies, datastores, automation, chat UI
-#   compose/gpu.yml           — GPU model serving + orchestrator
-#   compose/observability.yml — metrics + logs (added in a later commit;
-#                               opt-in via `--profile observability`)
+# Default `docker compose up -d` starts only the control plane and CPU-safe services.
+# Heavy model serving, vision, voice, image/video generation, code-assignment helpers,
+# and observability are profile-gated.
 #
-# `project_directory: .` is critical: without it, compose resolves
-# relative bind paths (e.g. `./data/postgres`) against compose/ instead
-# of the project root, silently breaking every volume mount.
+# Profiles:
+#   study       -> ai-assignment-api
+#   code        -> ai-code-intel CPU service
+#   coder-gpu   -> Qwen coder vLLM backend
+#   hermes-gpu  -> Hermes vLLM backend
+#   vision      -> Qwen VL GPU backend
+#   detect      -> Florence detection, CPU by default
+#   voice       -> STT/TTS, CPU by default
+#   gen         -> ComfyUI + job worker
+#   observability -> use -f compose/observability.yml as before
 
 include:
   - path: compose/base.yml
+    project_directory: .
+  - path: compose/runtime.yml
+    project_directory: .
+  - path: compose/jobs.yml
+    project_directory: .
+  - path: compose/memory.yml
+    project_directory: .
+  - path: compose/assignment.yml
+    project_directory: .
+  - path: compose/code-intel.yml
     project_directory: .
   - path: compose/gpu.yml
     project_directory: .
   - path: compose/voice.yml
     project_directory: .
-  - path: compose/jobs.yml
-    project_directory: .
 
-# Observability is intentionally NOT in the include chain.
-# Compose evaluates `${...:?error}` interpolations eagerly even for
-# profile-gated services, so listing observability here would force
-# every `docker compose <anything>` to require GRAFANA_ADMIN_PASSWORD.
-# Opt in explicitly:
-#
+# Observability remains opt-in because its environment checks are intentionally strict:
 #   docker compose -f docker-compose.yml -f compose/observability.yml \
-#       --profile observability up -d
-#
-# To stop the observability profile only:
-#   docker compose -f docker-compose.yml -f compose/observability.yml \
-#       --profile observability down
+#     --profile observability up -d

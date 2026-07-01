@@ -20,6 +20,7 @@ here. Existing main.py imports do not need to change.
 """
 from .episodic import recent_turns, record_turn
 from .events import log_event, tail_events
+from .fusion import run_fusion, write_memory
 from .qdrant_init import init_qdrant
 
 __all__ = [
@@ -28,4 +29,6 @@ __all__ = [
     "recent_turns",
     "log_event",
     "tail_events",
+    "run_fusion",
+    "write_memory",
 ]

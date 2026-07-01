@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# ask-assignment — CLI helper for the Assignment API (http://localhost:9004)
+#
+# Usage:
+#   ask-assignment ingest   <assignment-id> <file> [file2 ...]
+#   ask-assignment folder   <folder-name-under-assignments/> [assignment-id]
+#   ask-assignment ask      <assignment-id> "<question>"
+#   ask-assignment ask-all  "<question>"
+#   ask-assignment parse    <assignment-id>
+#   ask-assignment list
+#   ask-assignment show     <assignment-id>
+#   ask-assignment delete   <assignment-id>
+#   ask-assignment status
+#   ask-assignment health
+
+set -euo pipefail
+
+API="${ASSIGN_API:-http://localhost:9004}"
+JQ="${JQ:-jq}"
+
+_die() { echo "error: $*" >&2; exit 1; }
+
+_jq_or_cat() {
+  if command -v "$JQ" &>/dev/null; then
+    "$JQ" '.' 2>/dev/null || cat
+  else
+    cat
+  fi
+}
+
+cmd="${1:-help}"; shift || true
+
+case "$cmd" in
+
+  ingest)
+    id="${1:?assignment-id required}"; shift
+    [[ $# -gt 0 ]] || _die "at least one file required"
+    args=(-F "assignment_id=$id")
+    for f in "$@"; do
+      [[ -f "$f" ]] || _die "file not found: $f"
+      args+=(-F "files=@$f")
+    done
+    curl -s -X POST "$API/assignments/ingest" "${args[@]}" | _jq_or_cat
+    ;;
+
+  folder)
+    folder="${1:?folder name required}"
+    id="${2:-$folder}"
+    curl -s -X POST "$API/assignments/ingest_folder?folder=${folder}&assignment_id=${id}" | _jq_or_cat
+    ;;
+
+  ask)
+    id="${1:?assignment-id required}"
+    q="${2:?question required}"
+    resp=$(curl -s -X POST "$API/assignments/query" \
+      -H "Content-Type: application/json" \
+      -d "{\"question\":$(echo "$q" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))'),\"assignment_id\":\"$id\"}")
+    if command -v "$JQ" &>/dev/null; then
+      answer=$(echo "$resp" | "$JQ" -r '.answer // empty' 2>/dev/null)
+      if [[ -n "$answer" ]]; then echo "$answer"; else echo "$resp" | "$JQ" '.'; fi
+    else
+      echo "$resp"
+    fi
+    ;;
+
+  ask-all)
+    q="${1:?question required}"
+    resp=$(curl -s -X POST "$API/assignments/query" \
+      -H "Content-Type: application/json" \
+      -d "{\"question\":$(echo "$q" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip()))')}")
+    if command -v "$JQ" &>/dev/null; then
+      answer=$(echo "$resp" | "$JQ" -r '.answer // empty' 2>/dev/null)
+      if [[ -n "$answer" ]]; then echo "$answer"; else echo "$resp" | "$JQ" '.'; fi
+    else
+      echo "$resp"
+    fi
+    ;;
+
+  parse)
+    id="${1:?assignment-id required}"
+    curl -s -X POST "$API/assignments/parse" \
+      -H "Content-Type: application/json" \
+      -d "{\"assignment_id\":\"$id\"}" | _jq_or_cat
+    ;;
+
+  list)
+    curl -s "$API/assignments" | _jq_or_cat
+    ;;
+
+  show)
+    id="${1:?assignment-id required}"
+    curl -s "$API/assignments/$id" | _jq_or_cat
+    ;;
+
+  delete)
+    id="${1:?assignment-id required}"
+    curl -s -X DELETE "$API/assignments/$id" | _jq_or_cat
+    ;;
+
+  status)
+    curl -s "$API/status" | _jq_or_cat
+    ;;
+
+  health)
+    curl -s "$API/health" | _jq_or_cat
+    ;;
+
+  help|--help|-h)
+    sed -n '2,/^set /p' "$0" | grep '^#' | sed 's/^# \?//'
+    ;;
+
+  *)
+    echo "Unknown command: $cmd. Run: ask-assignment help" >&2
+    exit 1
+    ;;
+
+esac
