@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+LAUNCHER="$ROOT_DIR/ai-stack"
+SHIM="$ROOT_DIR/scripts/ai-stack"
+TEST_DIR="$(mktemp -d)"
+BIN_DIR="$TEST_DIR/bin"
+LOG_FILE="$TEST_DIR/commands.log"
+mkdir -p "$BIN_DIR"
+trap 'rm -rf "$TEST_DIR"' EXIT
+
+export AI_STACK_TEST_LOG="$LOG_FILE"
+export PATH="$BIN_DIR:$PATH"
+
+cat > "$BIN_DIR/docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'docker' >> "$AI_STACK_TEST_LOG"
+printf ' %q' "$@" >> "$AI_STACK_TEST_LOG"
+printf '\n' >> "$AI_STACK_TEST_LOG"
+if [[ "${1:-}" == "inspect" ]]; then
+  printf 'false\n'
+fi
+EOF
+
+cat > "$BIN_DIR/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'curl' >> "$AI_STACK_TEST_LOG"
+printf ' %q' "$@" >> "$AI_STACK_TEST_LOG"
+printf '\n' >> "$AI_STACK_TEST_LOG"
+EOF
+
+cat > "$BIN_DIR/nvidia-smi" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'nvidia-smi' >> "$AI_STACK_TEST_LOG"
+printf ' %q' "$@" >> "$AI_STACK_TEST_LOG"
+printf '\n' >> "$AI_STACK_TEST_LOG"
+printf '0, Test GPU, 1 MiB, 2 MiB\n'
+EOF
+chmod +x "$BIN_DIR/docker" "$BIN_DIR/curl" "$BIN_DIR/nvidia-smi"
+
+reset_log() { : > "$LOG_FILE"; }
+
+fail() {
+  printf 'FAIL: %s\n' "$1" >&2
+  printf '%s\n' 'Fake command log:' >&2
+  cat "$LOG_FILE" >&2
+  exit 1
+}
+
+assert_contains() {
+  local expected="$1"
+  grep -F -- "$expected" "$LOG_FILE" >/dev/null || fail "missing literal: $expected"
+}
+
+assert_line() {
+  local expected="$1"
+  grep -Fx -- "$expected" "$LOG_FILE" >/dev/null || fail "missing exact line: $expected"
+}
+
+assert_not_contains() {
+  local unexpected="$1"
+  ! grep -F -- "$unexpected" "$LOG_FILE" >/dev/null || fail "unexpected literal: $unexpected"
+}
+
+run_launcher() {
+  reset_log
+  "$@"
+}
+
+compose_prefix="docker compose --project-name ai-os --project-directory $ROOT_DIR --env-file $ROOT_DIR/.env -f $ROOT_DIR/compose/base.yml -f $ROOT_DIR/compose/runtime.yml -f $ROOT_DIR/compose/memory.yml -f $ROOT_DIR/compose/jobs.yml -f $ROOT_DIR/compose/voice.yml -f $ROOT_DIR/compose/gpu.yml"
+core_services="redis postgres qdrant rag-worker n8n portainer librechat librechat-mongo ollama ai-litellm ai-orchestrator ai-graph-memory ai-causal-engine ai-nats"
+
+test_config_uses_canonical_project() {
+  run_launcher "$LAUNCHER" config
+  assert_line "$compose_prefix config -q"
+}
+
+test_core_is_limited_to_core_services() {
+  run_launcher "$LAUNCHER" core
+  assert_line "$compose_prefix up -d $core_services"
+  local forbidden
+  for forbidden in nginx media-router ai-stt ai-tts ai-detect ai-job-worker ai-hermes-vllm ai-code-vllm ai-vision comfyui; do
+    assert_not_contains "up -d $forbidden"
+  done
+}
+
+test_each_gpu_command_starts_only_its_target_without_dependencies() {
+  local command profile service
+  while read -r command profile service; do
+    run_launcher "$LAUNCHER" "$command"
+    assert_line "$compose_prefix --profile $profile up -d --no-deps $service"
+  done <<'EOF'
+hermes hermes-gpu ai-hermes-vllm
+coder coder-gpu ai-code-vllm
+vision vision ai-vision
+comfy gen comfyui
+EOF
+}
+
+test_profile_commands_start_only_their_service_group() {
+  local command profile services
+  while IFS='|' read -r command profile services; do
+    run_launcher "$LAUNCHER" "$command"
+    assert_line "$compose_prefix --profile $profile up -d --no-deps $services"
+  done <<'EOF'
+voice|voice|ai-stt ai-tts
+media|media|media-router
+detect|detect|ai-detect
+jobs|jobs|ai-job-worker
+EOF
+}
+
+test_gpu_stop_is_non_destructive() {
+  run_launcher "$LAUNCHER" gpu-stop
+  assert_line "$compose_prefix stop ai-hermes-vllm ai-code-vllm ai-vision comfyui"
+  assert_not_contains ' down'
+  assert_not_contains ' rm'
+  assert_not_contains ' prune'
+  assert_not_contains ' --volumes'
+}
+
+test_compatibility_shim_reaches_launcher() {
+  run_launcher "$SHIM" core
+  assert_line "$compose_prefix up -d $core_services"
+}
+
+test_config_uses_canonical_project
+test_core_is_limited_to_core_services
+test_each_gpu_command_starts_only_its_target_without_dependencies
+test_profile_commands_start_only_their_service_group
+test_gpu_stop_is_non_destructive
+test_compatibility_shim_reaches_launcher
+printf 'PASS: ai-stack launcher behavior\n'

@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+COMPOSE=(
+  docker compose
+  --project-name ai-os
+  --project-directory "$ROOT_DIR"
+  --env-file "$ROOT_DIR/.env"
+  -f "$ROOT_DIR/compose/base.yml"
+  -f "$ROOT_DIR/compose/runtime.yml"
+  -f "$ROOT_DIR/compose/memory.yml"
+  -f "$ROOT_DIR/compose/jobs.yml"
+  -f "$ROOT_DIR/compose/voice.yml"
+  -f "$ROOT_DIR/compose/gpu.yml"
+)
+
+CORE_SERVICES=(
+  redis postgres qdrant rag-worker n8n portainer
+  librechat librechat-mongo ollama ai-litellm ai-orchestrator
+  ai-graph-memory ai-causal-engine ai-nats
+)
+GPU_SERVICES=(ai-hermes-vllm ai-code-vllm ai-vision comfyui)
+LEGACY_GPU_CONTAINERS=(hunyuanvideo ai-tts-clone)
+
+compose() {
+  "${COMPOSE[@]}" "$@"
+}
+
+wait_url() {
+  local url="$1" label="$2" timeout="$3"
+  local deadline=$((SECONDS + timeout))
+  until curl -fsS --max-time 3 "$url" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then
+      printf '%s\n' "$label did not become ready within ${timeout}s." >&2
+      return 1
+    fi
+    sleep 2
+  done
+  printf '%s\n' "$label is ready."
+}
+
+stop_legacy_gpu() {
+  local container running
+  for container in "${LEGACY_GPU_CONTAINERS[@]}"; do
+    running="$(docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null || true)"
+    [[ "$running" == "true" ]] && docker stop "$container"
+  done
+  return 0
+}
+
+stop_competing_gpu() {
+  local keep="$1" service
+  for service in "${GPU_SERVICES[@]}"; do
+    [[ "$service" == "$keep" ]] || compose stop "$service"
+  done
+  stop_legacy_gpu
+}
+
+start_gpu() {
+  local service="$1" profile="$2" url="$3" label="$4" timeout="$5"
+  stop_competing_gpu "$service"
+  compose --profile "$profile" up -d --no-deps "$service"
+  wait_url "$url" "$label" "$timeout"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ai-stack <command>
+
+Commands:
+  config      Validate the canonical Compose configuration
+  status      Show all Compose services
+  core        Start core services
+  hermes      Start Hermes vLLM
+  coder       Start coder vLLM
+  vision      Start vision vLLM
+  comfy       Start ComfyUI
+  voice       Start STT and TTS
+  media       Start media router
+  detect      Start detection service
+  jobs        Start job worker
+  gpu-stop    Stop managed GPU services
+  gpu-status  Show managed GPU and legacy container state
+  help        Show this help
+EOF
+}
+
+[[ -f "$ROOT_DIR/.env" ]] || { printf '%s\n' "Missing $ROOT_DIR/.env" >&2; exit 1; }
+command -v docker >/dev/null
+docker compose version >/dev/null
+
+case "${1:-help}" in
+  config) compose config -q ;;
+  status) compose ps -a ;;
+  core) compose up -d "${CORE_SERVICES[@]}" ;;
+  hermes) start_gpu ai-hermes-vllm hermes-gpu http://127.0.0.1:8007/v1/models ai-hermes-vllm 1200 ;;
+  coder) start_gpu ai-code-vllm coder-gpu http://127.0.0.1:8010/v1/models ai-code-vllm 1200 ;;
+  vision) start_gpu ai-vision vision http://127.0.0.1:8002/v1/models ai-vision 1200 ;;
+  comfy) start_gpu comfyui gen http://127.0.0.1:8188/ ai-comfyui 600 ;;
+  voice) compose --profile voice up -d --no-deps ai-stt ai-tts ;;
+  media) compose --profile media up -d --no-deps media-router ;;
+  detect) compose --profile detect up -d --no-deps ai-detect ;;
+  jobs) compose --profile jobs up -d --no-deps ai-job-worker ;;
+  gpu-stop) compose stop "${GPU_SERVICES[@]}"; stop_legacy_gpu ;;
+  gpu-status)
+    compose ps -a "${GPU_SERVICES[@]}"
+    for container in "${LEGACY_GPU_CONTAINERS[@]}"; do
+      printf '%s: ' "$container"
+      docker inspect --format '{{.State.Running}}' "$container" 2>/dev/null || true
+    done
+    nvidia-smi
+    ;;
+  compose) shift; compose "$@" ;;
+  help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

@@ -1,6 +1,6 @@
-.PHONY: help up down ps logs bench status health restart clean preflight gaming ai
+.PHONY: help config up core down ps status logs hermes coder vision comfy voice media detect jobs gpu-stop gpu-status bench health restart clean preflight gaming ai
 
-COMPOSE := docker compose
+COMPOSE := ./ai-stack compose
 PROJECT := ai-os
 
 help:
@@ -23,14 +23,17 @@ help:
 	@echo "  make ai              Restore GPU services after gaming"
 	@echo ""
 
-up:
-	$(COMPOSE) up -d
+config:
+	./ai-stack config
+
+up core:
+	./ai-stack core
 
 down:
 	$(COMPOSE) down
 
-ps:
-	$(COMPOSE) ps
+ps status:
+	./ai-stack status
 
 logs:
 	@if [ -z "$(SERVICE)" ]; then \
@@ -39,18 +42,8 @@ logs:
 		$(COMPOSE) logs -f $(SERVICE); \
 	fi
 
-status:
-	@echo "=== Services ===" && \
-	$(COMPOSE) ps --format "table {{.Service}}\t{{.Status}}" && \
-	echo "" && \
-	echo "=== GPU Usage ===" && \
-	nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv || echo "nvidia-smi not available" && \
-	echo "" && \
-	echo "=== Key Endpoints ===" && \
-	echo "Orchestrator: http://127.0.0.1:8001/healthz" && \
-	echo "Detect:       http://127.0.0.1:8006/healthz" && \
-	echo "STT:          http://127.0.0.1:8003/healthz" && \
-	echo "TTS:          http://127.0.0.1:8004/healthz"
+hermes coder vision comfy voice media detect jobs gpu-stop gpu-status:
+	./ai-stack $@
 
 health:
 	@echo "=== Compose Health ===" && \
@@ -134,14 +127,9 @@ rotate-secrets:
 	bash infra/scripts/rotate-secrets.sh
 
 gaming:
-	@echo "Stopping GPU services — GPU is yours."
-	docker stop ai-detect ai-hermes-vllm ai-ollama || true
+	./ai-stack gpu-stop
 
 ai:
-	@echo "Restoring AI stack..."
-	docker start ai-ollama ai-hermes-vllm ai-detect || true
-	@echo "Restarting orchestrator to reset GPU controller state..."
-	docker restart ai-orchestrator
-	@echo "Ready. Orchestrator will wait for hermes-vllm and ollama before serving (allow ~2 min)."
+	./ai-stack hermes
 
 .SILENT: help status
