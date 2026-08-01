@@ -175,6 +175,13 @@ async def _chat_dispatch(req: ChatRequest, user_message: str):
     if not req.messages:
         return openai_response("No messages provided.")
 
+    # Any attached image forces the vision lane, even if the user picked a
+    # text-only model — otherwise the image is silently dropped by Ollama.
+    # respond_as preserves the caller's requested model name in the response,
+    # so LibreChat's agents-client doesn't reject the chunks on model mismatch.
+    if _has_image(req.messages):
+        return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
+
     if "generate image" in user_message.lower():
         if ":" in user_message:
             actual_prompt = user_message.split(":", 1)[1].strip()
@@ -235,13 +242,6 @@ def _sse_error_frames(public_model: str, message: str) -> bytes:
         }],
     }
     return (
-    # Any attached image forces the vision lane, even if the user picked a
-    # text-only model — otherwise the image is silently dropped by Ollama.
-    # respond_as preserves the caller's requested model name in the response,
-    # so LibreChat's agents-client doesn't reject the chunks on model mismatch.
-    if _has_image(req.messages):
-        return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
-
         b"data: " + json.dumps(chunk).encode("utf-8") + b"\n\n"
         + b"data: [DONE]\n\n"
     )
