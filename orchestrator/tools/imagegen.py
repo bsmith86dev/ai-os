@@ -5,12 +5,12 @@ Pipeline:
   2. Substitute the positive prompt + seed into the well-known node IDs
      (documented in comfyui/workflows/README.md and mirrored in
      WORKFLOW_NODE_MAP below).
-  3. Acquire the GPU controller's GEN lane — restores ai-comfyui if the
-     traffic controller evicted it during an LLM/vision call.
-  4. POST /prompt; poll /history/{prompt_id} until the run completes or
+  3. POST /prompt; poll /history/{prompt_id} until the run completes or
      times out.
-  5. Record generation provenance (prompt, seed, output hash) to the event log.
-  6. Return {prompt_id, workflow, seed, files, host_paths, view_urls}.
+  4. Record generation provenance (prompt, seed, output hash) to the event log.
+  5. Return {prompt_id, workflow, seed, files, host_paths, view_urls}.
+
+Callers acquire the IMAGEGEN lane before invoking this tool.
 
 Outputs land in data/comfyui/output/ on the host (the same bind ComfyUI
 already uses). The orchestrator does not need to mount that directory —
@@ -30,7 +30,6 @@ from urllib.parse import urlencode
 
 import requests
 
-from gpu_controller import GPUTrafficController
 from safety.provenance import record_generation
 
 COMFY_URL = os.getenv("COMFY_URL", "http://ai-comfyui:8188")
@@ -53,9 +52,6 @@ WORKFLOW_NODE_MAP: dict[str, dict[str, str]] = {
     "sdxl_txt2img.json":     {"positive_node": "2", "seed_node": "5", "seed_field": "seed"},
     "flux_dev_txt2img.json": {"positive_node": "4", "seed_node": "6", "seed_field": "noise_seed"},
 }
-
-gpu = GPUTrafficController()
-
 
 def list_workflows() -> list[str]:
     """All workflow JSONs known to this tool (filename only)."""
@@ -198,9 +194,8 @@ def generate_image(
 
     client_id = str(uuid.uuid4())
 
-    with gpu.acquire("GEN"):
-        prompt_id = _submit(graph, client_id)
-        record = _wait(prompt_id, timeout=timeout)
+    prompt_id = _submit(graph, client_id)
+    record = _wait(prompt_id, timeout=timeout)
 
     images = _extract_outputs(record)
     if not images:

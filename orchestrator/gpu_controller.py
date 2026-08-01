@@ -10,24 +10,33 @@ from contextlib import contextmanager
 class GPUTrafficController:
     """Serializes heavy-VRAM service access on a single-GPU host.
 
-    Four mutually exclusive lanes:
-
-      LLM       hermes-vllm + ollama + detect  (default)
-                hermes-vllm gets ~20 GB; ollama gets the remaining ~11 GB.
-                Fits: hermes3:8b, qwen2.5:14b.
-
-      VISION    ai-vision (Qwen2.5-VL-7B vLLM) + detect
-                Full GPU for the vision model. Ollama and hermes-vllm stopped.
-
-      CODER     ollama only — hermes-vllm evicted so large models get the full GPU.
-                Fits: gpt-oss:20b, deepseek-r1:32b, qwen3-vl:30b, qwen3-coder-next.
-
-      IMAGEGEN  comfyui only — everything evicted.
-                ComfyUI gets the full GPU for SD/SDXL/Flux workflows.
+    Four mutually exclusive heavy-service lanes: HERMES, CODER, VISION, and
+    IMAGEGEN. Ollama and detection are CPU-configured and never evicted.
 
     `acquire(lane)` holds an RLock across the entire call so a concurrent
     request can't evict the underlying service mid-flight.
     """
+
+    LANE_TARGETS = {
+        "HERMES": ("ai-hermes-vllm", "http://ai-hermes-vllm:8000/v1/models",
+                   "GPU_HERMES_READY_TIMEOUT_SEC", 120),
+        "CODER": ("ai-code-vllm", "http://ai-code-vllm:8000/v1/models",
+                  "GPU_CODER_READY_TIMEOUT_SEC", 1200),
+        "VISION": ("ai-vision", "http://ai-vision:8000/v1/models",
+                   "GPU_VISION_READY_TIMEOUT_SEC", 300),
+        "IMAGEGEN": ("ai-comfyui", "http://ai-comfyui:8188/",
+                     "GPU_GEN_READY_TIMEOUT_SEC", 120),
+    }
+    HEAVY_CONTAINERS = (
+        "ai-hermes-vllm", "ai-code-vllm", "ai-vision", "ai-comfyui",
+        "hunyuanvideo", "ai-tts-clone",
+    )
+    LAUNCHER_COMMANDS = {
+        "ai-hermes-vllm": "hermes",
+        "ai-code-vllm": "coder",
+        "ai-vision": "vision",
+        "ai-comfyui": "comfy",
+    }
 
     def __init__(self):
         self.mode = os.getenv("GPU_CONTROLLER_MODE", "exclusive")
@@ -46,21 +55,13 @@ class GPUTrafficController:
 
     def lease_acquire(self, lane: str, holder: str, ttl: int) -> dict:
         """Allocate a GPU lease to a remote worker. Returns {lease_id, fencing_token}."""
+        if lane not in self.LANE_TARGETS:
+            raise ValueError(f"unknown lane: {lane}")
         if self.mode != "exclusive":
             return {"lease_id": "noop", "fencing_token": 0}
 
         with self._lock:
-            # Switch the GPU lane.
-            if lane == "LLM":
-                self.switch_to_llm()
-            elif lane == "VISION":
-                self.switch_to_vision()
-            elif lane == "CODER":
-                self.switch_to_coder()
-            elif lane == "IMAGEGEN":
-                self.switch_to_imagegen()
-            else:
-                raise ValueError(f"unknown lane: {lane}")
+            self._switch(lane)
 
             # Allocate a lease.
             lease_id = str(uuid.uuid4())
@@ -135,7 +136,12 @@ class GPUTrafficController:
 
     def _start(self, container):
         print(f"[GPU] Starting {container}", flush=True)
-        self._docker(["start", container])
+        result = self._docker(["start", container])
+        if result.returncode != 0:
+            command = self.LAUNCHER_COMMANDS.get(container, container)
+            raise RuntimeError(
+                f"failed to start {container}; try ./ai-stack {command}"
+            )
 
     def _stop(self, container):
         print(f"[GPU] Stopping {container}", flush=True)
@@ -170,105 +176,48 @@ class GPUTrafficController:
     # Lane switches — call only while holding self._lock (via acquire()).
     # ------------------------------------------------------------------
 
-    def switch_to_llm(self):
-        """LLM lane: hermes-vllm + ollama + detect. Stops vision and comfyui."""
-        if self.active == "LLM":
-            if (self._ping("http://ai-ollama:11434/api/tags") and
-                    self._ping("http://ai-hermes-vllm:8000/v1/models")):
-                return
-            self.active = None  # containers stopped externally; re-wait
-        self._stop("ai-vision")
-        self._stop("ai-comfyui")
-        self._stop("ai-code-vllm")
-        self._stop("ai-tts-clone")
-        self._start("ai-ollama")
-        self._start("ai-hermes-vllm")
-        self._start("ai-detect")
-        self._wait_ready(
-            "ai-ollama",
-            "http://ai-ollama:11434/api/tags",
-            int(os.getenv("GPU_LLM_READY_TIMEOUT_SEC", "120")),
-        )
-        self._wait_ready(
-            "ai-hermes-vllm",
-            "http://ai-hermes-vllm:8000/v1/models",
-            int(os.getenv("GPU_HERMES_READY_TIMEOUT_SEC", "120")),
-        )
-        self.active = "LLM"
+    def _switch(self, lane):
+        try:
+            target, url, timeout_env, default_timeout = self.LANE_TARGETS[lane]
+        except KeyError as exc:
+            raise ValueError(f"unknown lane: {lane}") from exc
 
-    def switch_to_vision(self):
-        """VISION lane: ai-vision + detect. Stops ollama, hermes-vllm, and comfyui."""
-        if self.active == "VISION":
-            if self._ping("http://ai-vision:8000/v1/models"):
-                return
-            self.active = None
-        self._stop("ai-ollama")
-        self._stop("ai-hermes-vllm")
-        self._stop("ai-comfyui")
-        self._stop("ai-code-vllm")
-        self._stop("ai-tts-clone")
-        self._start("ai-vision")
-        self._start("ai-detect")
-        self._wait_ready(
-            "ai-vision",
-            "http://ai-vision:8000/v1/models",
-            int(os.getenv("GPU_VISION_READY_TIMEOUT_SEC", "300")),
-        )
-        self.active = "VISION"
+        if self.active == lane and self._ping(url):
+            return
+
+        self.active = None
+        for container in self.HEAVY_CONTAINERS:
+            if container != target:
+                self._stop(container)
+        self._start(target)
+        timeout = int(os.getenv(timeout_env, str(default_timeout)))
+        if not self._wait_ready(target, url, timeout):
+            raise RuntimeError(f"{target} did not become ready")
+        self.active = lane
+
+    def switch_to_hermes(self):
+        self._switch("HERMES")
 
     def switch_to_coder(self):
-        """CODER lane: ollama only. Evicts hermes-vllm so large models get the full GPU."""
-        if self.active == "CODER":
-            if self._ping("http://ai-ollama:11434/api/tags"):
-                return
-            self.active = None
-        self._stop("ai-vision")
-        self._stop("ai-hermes-vllm")
-        self._stop("ai-detect")
-        self._stop("ai-comfyui")
-        self._stop("ai-code-vllm")
-        self._stop("ai-tts-clone")
-        self._start("ai-ollama")
-        self._wait_ready(
-            "ai-ollama",
-            "http://ai-ollama:11434/api/tags",
-            int(os.getenv("GPU_LLM_READY_TIMEOUT_SEC", "120")),
-        )
-        self.active = "CODER"
+        self._switch("CODER")
+
+    def switch_to_vision(self):
+        self._switch("VISION")
 
     def switch_to_imagegen(self):
-        """IMAGEGEN lane: comfyui only. Evicts all inference services."""
-        if self.active == "IMAGEGEN":
-            if self._ping("http://ai-comfyui:8188/"):
-                return
-            self.active = None
-        self._stop("ai-ollama")
-        self._stop("ai-hermes-vllm")
-        self._stop("ai-vision")
-        self._stop("ai-detect")
-        self._stop("ai-code-vllm")
-        self._stop("ai-tts-clone")
-        self._start("ai-comfyui")
-        self._wait_ready(
-            "ai-comfyui",
-            "http://ai-comfyui:8188/",
-            int(os.getenv("GPU_GEN_READY_TIMEOUT_SEC", "120")),
-        )
-        self.active = "IMAGEGEN"
+        self._switch("IMAGEGEN")
 
     @contextmanager
     def acquire(self, target):
+        if target != "CPU" and target not in self.LANE_TARGETS:
+            raise ValueError(f"unknown lane: {target}")
         if self.mode != "exclusive":
             yield
             return
 
         with self._lock:
-            if target == "LLM":
-                self.switch_to_llm()
-            elif target == "VISION":
-                self.switch_to_vision()
-            elif target == "CODER":
-                self.switch_to_coder()
-            elif target == "IMAGEGEN":
-                self.switch_to_imagegen()
+            if target == "CPU":
+                yield
+                return
+            self._switch(target)
             yield

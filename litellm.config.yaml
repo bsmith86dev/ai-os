@@ -66,8 +66,9 @@ model_list:
       max_output_tokens: 8192
   - model_name: local-coder
     litellm_params:
-      model: ollama/qwen3-coder:30b
-      api_base: http://ai-ollama:11434
+      model: openai/local-coder-vllm
+      api_base: http://ai-code-vllm:8000/v1
+      api_key: "none"
 
   - model_name: local-reasoner
     litellm_params:

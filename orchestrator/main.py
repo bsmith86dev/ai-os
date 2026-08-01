@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from agents import AGENTS
 from gpu_controller import GPUTrafficController
 from jobs import Job, JobBus, JobStatus, JobType
+from model_routing import select_model_route
 from memory import (
     init_qdrant,
     log_event,
@@ -95,24 +96,12 @@ class GPUReleaseRequest(BaseModel):
 async def startup_event():
     init_qdrant()
     log_event("orchestrator_started")
-    # Establish LLM as default lane in the background; starts hermes-vllm,
-    # ollama, and detect without blocking the health endpoint.
-    threading.Thread(target=_init_gpu_lane, daemon=True).start()
     # Initialize NATS job system (async, in the FastAPI event loop).
     try:
         await bus.connect()
         log_event("nats_connected")
     except Exception as e:
         log_event("nats_init_failed", error=str(e))
-
-
-def _init_gpu_lane():
-    try:
-        with gpu.acquire("LLM"):
-            pass
-    except Exception as e:
-        log_event("gpu_init_failed", error=str(e))
-
 
 @app.on_event("shutdown")
 def shutdown_event():
@@ -202,33 +191,20 @@ async def _chat_dispatch(req: ChatRequest, user_message: str):
         except Exception as e:
             return openai_response(f"Image generation failed: {e}")
 
-    # Any attached image forces the vision lane, even if the user picked a
-    # text-only model — otherwise the image is silently dropped by Ollama.
-    # respond_as preserves the caller's requested model name in the response,
-    # so LibreChat's agents-client doesn't reject the chunks on model mismatch.
-    if _has_image(req.messages):
-        return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
-
-    model_lower = req.model.lower()
-
-    # VISION lane — Qwen2.5-VL-7B via vLLM (hermes-vllm + ollama evicted).
-    if "vision" in model_lower and "heavy" not in model_lower:
-        return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
-
-    # CODER lane — evict hermes-vllm so large models get the full GPU.
-    if "vision-heavy" in model_lower:
-        return route("local-vision-heavy", req.messages, gpu_lane="CODER", timeout=600, stream=req.stream, respond_as=req.model)
-    if "coder" in model_lower:
-        return route("local-coder", req.messages, gpu_lane="CODER", timeout=600, stream=req.stream, respond_as=req.model)
-    if "reasoner" in model_lower:
-        return route("local-reasoner", req.messages, gpu_lane="CODER", timeout=600, stream=req.stream, respond_as=req.model)
-    if "agent" in model_lower or "gpt-oss" in model_lower:
-        return route("local-agent", req.messages, gpu_lane="CODER", timeout=300, stream=req.stream, respond_as=req.model)
-
-    # LLM lane — hermes-vllm stays resident, ollama handles the request.
-    if "hermes" in model_lower:
-        return route("local-hermes", req.messages, gpu_lane="LLM", stream=req.stream, respond_as=req.model)
-    return route("local-llm", req.messages, gpu_lane="LLM", stream=req.stream, respond_as=req.model)
+    model, gpu_lane = select_model_route(req.model)
+    timeout = 180
+    if model in {"local-vision", "local-agent"}:
+        timeout = 300
+    elif model in {"local-vision-heavy", "local-coder", "local-reasoner"}:
+        timeout = 600
+    return route(
+        model,
+        req.messages,
+        gpu_lane=gpu_lane,
+        timeout=timeout,
+        stream=req.stream,
+        respond_as=req.model,
+    )
 
 
 def _response_text(response) -> str:
@@ -259,12 +235,19 @@ def _sse_error_frames(public_model: str, message: str) -> bytes:
         }],
     }
     return (
+    # Any attached image forces the vision lane, even if the user picked a
+    # text-only model — otherwise the image is silently dropped by Ollama.
+    # respond_as preserves the caller's requested model name in the response,
+    # so LibreChat's agents-client doesn't reject the chunks on model mismatch.
+    if _has_image(req.messages):
+        return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
+
         b"data: " + json.dumps(chunk).encode("utf-8") + b"\n\n"
         + b"data: [DONE]\n\n"
     )
 
 
-def route(model: str, messages: list, gpu_lane: str = "LLM", timeout: int = 180, stream: bool = False, respond_as: str | None = None):
+def route(model: str, messages: list, gpu_lane: str = "CPU", timeout: int = 180, stream: bool = False, respond_as: str | None = None):
     headers = {"Content-Type": "application/json"}
     if LITELLM_MASTER_KEY:
         headers["Authorization"] = f"Bearer {LITELLM_MASTER_KEY}"
@@ -357,24 +340,6 @@ def _b64_header(text: str, max_len: int = 2000) -> str:
     return base64.b64encode(text[:max_len].encode("utf-8")).decode("ascii")
 
 
-def _select_litellm_model(model: str) -> tuple[str, str]:
-    """Map an incoming model hint to (litellm_model, gpu_lane)."""
-    m = model.lower()
-    if "vision" in m and "heavy" not in m:
-        return "local-vision", "VISION"
-    if "vision-heavy" in m:
-        return "local-vision-heavy", "CODER"
-    if "coder" in m:
-        return "local-coder", "CODER"
-    if "reasoner" in m:
-        return "local-reasoner", "CODER"
-    if "agent" in m or "gpt-oss" in m:
-        return "local-agent", "CODER"
-    if "hermes" in m:
-        return "local-hermes", "LLM"
-    return "local-llm", "LLM"
-
-
 @app.post("/v1/voice/turn")
 async def voice_turn(
     audio: UploadFile = File(...),
@@ -414,7 +379,7 @@ async def voice_turn(
         raise HTTPException(400, "no speech detected in audio")
 
     # 2. LLM: text -> reply (reuse the existing route helper)
-    litellm_model, gpu_lane = _select_litellm_model(model)
+    litellm_model, gpu_lane = select_model_route(model)
     chat_resp = route(litellm_model,
                       [{"role": "user", "content": user_text}],
                       gpu_lane=gpu_lane)
