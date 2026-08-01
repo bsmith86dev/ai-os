@@ -55,6 +55,21 @@ stop
 *.pid
 *.sock
 
+# --- local operator workspaces ---
+# Assignment instances and code workspaces may contain course material,
+# generated responses, reports, and other private inputs. Keep only the
+# reusable assignment templates under version control.
+assignments/*
+!assignments/template/
+!assignments/template/**
+workspace/
+
+# Defensive ignore for an accidental UNC path replicated inside the repo.
+wsl$/
+
+# Large local Hunyuan model checkout; preserve it as host-private model data.
+ai-media-stack/hunyuanvideo/models/
+
 # --- node / web (LibreChat, future tray client) ---
 node_modules/
 dist/
