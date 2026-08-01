@@ -9,7 +9,7 @@ services:
     image: vllm/vllm-openai:latest
     container_name: ai-code-vllm
     restart: "no"
-    profiles: ["coder-gpu", "gpu"]
+    profiles: ["coder-gpu"]
     gpus: all
     shm_size: "8g"
     environment:
@@ -48,7 +48,7 @@ services:
     image: vllm/vllm-openai:latest
     container_name: ai-hermes-vllm
     restart: "no"
-    profiles: ["hermes-gpu", "gpu"]
+    profiles: ["hermes-gpu"]
     gpus: all
     shm_size: "8g"
     environment:
@@ -83,7 +83,7 @@ services:
     image: vllm/vllm-openai:latest
     container_name: ai-vision
     restart: "no"
-    profiles: ["vision", "gpu"]
+    profiles: ["vision"]
     gpus: all
     shm_size: "6g"
     environment:
@@ -135,7 +135,7 @@ services:
     build: services/comfyui
     container_name: ai-comfyui
     restart: "no"
-    profiles: ["gen", "gpu"]
+    profiles: ["gen"]
     gpus: all
     ports:
       - "127.0.0.1:8188:8188"
