@@ -113,6 +113,79 @@ def healthz():
     return {"status": "ok"}
 
 
+@app.get("/v1/models")
+def list_models():
+    """OpenAI-compatible models endpoint for model discovery.
+
+    Returns all models available via LiteLLM routing:
+    - local-hermes, local-llm (LLM lane)
+    - local-vision (VISION lane)
+    - local-coder, local-reasoner, local-agent (CODER lane)
+
+    Used by clients like pydantic-ai to discover available models
+    during initialization.
+    """
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": "local-hermes",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "litellm",
+            },
+            {
+                "id": "local-hermes-ollama",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "litellm",
+            },
+            {
+                "id": "local-llm",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "litellm",
+            },
+            {
+                "id": "local-vision",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "litellm",
+            },
+            {
+                "id": "local-hermes-pro",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "litellm",
+            },
+            {
+                "id": "local-coder",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "litellm",
+            },
+            {
+                "id": "local-reasoner",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "litellm",
+            },
+            {
+                "id": "local-agent",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "litellm",
+            },
+            {
+                "id": "local-vision-heavy",
+                "object": "model",
+                "created": 1700000000,
+                "owned_by": "litellm",
+            },
+        ],
+    }
+
+
 @app.get("/internal/debug/bus-status")
 def bus_status():
     """Debug endpoint: check if bus is initialized."""
