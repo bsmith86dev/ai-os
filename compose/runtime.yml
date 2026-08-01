@@ -63,17 +63,21 @@ services:
   # MEDIA ROUTER
   # -----------------------------
   media-router:
-    image: python:3.11-slim
+    build:
+      context: ./ai-media-stack/media-router
     container_name: media-router
-    working_dir: /app
-    volumes:
-      - ./app:/app
-    command: >
-      bash -c "pip install fastapi uvicorn httpx &&
-               uvicorn router:app --host 0.0.0.0 --port 8080"
+    restart: "no"
+    profiles: ["media"]
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks:
+      - ai-network
       - ai-media-net
   # -----------------------------
   # ORCHESTRATOR — agent host + lifecycle controller.
