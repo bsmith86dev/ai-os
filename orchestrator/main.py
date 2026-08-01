@@ -28,6 +28,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 
 from agents import AGENTS
+from generate_intent import classify_generate_intent
 from gpu_controller import GPUTrafficController
 from jobs import Job, JobBus, JobStatus, JobType
 from model_routing import select_model_route
@@ -64,10 +65,10 @@ class ChatRequest(BaseModel):
 
 
 class GenerateRequest(BaseModel):
-    type: str  # "chat", "image", or "video"
+    type: str | None = None  # "chat", "image", or "video"
     model: str | None = None  # for chat
     messages: list | None = None  # for chat
-    prompt: str | None = None  # for image/video
+    prompt: str | None = None  # for image/video, or inferred chat
     workflow: str | None = None  # for image (default: sd15_txt2img.json)
     seed: int | None = None  # for image
 
@@ -196,20 +197,23 @@ def bus_status():
     }
 
 
+def _extract_user_message(messages: list) -> str:
+    """Extract text from the last OpenAI-format chat message."""
+    if not messages or not isinstance(messages[-1], dict):
+        return ""
+    content = messages[-1].get("content", "") or ""
+    if isinstance(content, list):
+        return " ".join(
+            part.get("text", "")
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return content
+
+
 @app.post("/v1/chat/completions")
 async def chat(req: ChatRequest):
-    user_message = ""
-    if req.messages:
-        last = req.messages[-1]
-        if isinstance(last, dict):
-            content = last.get("content", "") or ""
-            if isinstance(content, list):
-                user_message = " ".join(
-                    p.get("text", "") for p in content
-                    if isinstance(p, dict) and p.get("type") == "text"
-                )
-            else:
-                user_message = content
+    user_message = _extract_user_message(req.messages)
 
     t0 = time.perf_counter()
     response = await _chat_dispatch(req, user_message)
@@ -851,22 +855,40 @@ async def detect_image(
 async def unified_generate(req: GenerateRequest):
     """Unified entry point for generation requests.
 
-    Body: { type: "chat|image|video", ... }
+    Body: { type: "chat|image|video", ... }. If type is omitted, a bare
+    prompt is classified locally without starting a model.
     - chat: model, messages (synchronous, returns completion inline)
     - image: prompt, workflow, seed (async, returns job_id and status)
     - video: prompt, ... (async, stub: returns job_id with error status)
     """
-    if req.type == "chat":
-        # Synchronous chat path — use existing router.
-        if not req.model or not req.messages:
-            raise HTTPException(400, "chat requires model and messages")
-        return await _chat_dispatch(ChatRequest(
-            model=req.model,
-            messages=req.messages,
-            stream=False,
-        ))
+    inferred_type = req.type is None
+    req_type = req.type
+    if inferred_type:
+        if not req.prompt:
+            raise HTTPException(400, "type is required unless prompt is set")
+        req_type = classify_generate_intent(req.prompt)
 
-    elif req.type == "image":
+    if req_type == "chat":
+        # Synchronous chat path — use existing router.
+        model = req.model
+        messages = req.messages
+        if inferred_type and (not model or not messages):
+            if not req.prompt:
+                raise HTTPException(
+                    400,
+                    "chat requires model and messages, or a bare prompt",
+                )
+            model = model or "local-llm"
+            messages = messages or [{"role": "user", "content": req.prompt}]
+        elif not model or not messages:
+            raise HTTPException(400, "chat requires model and messages")
+        chat_req = ChatRequest(model=model, messages=messages, stream=False)
+        return await _chat_dispatch(
+            chat_req,
+            _extract_user_message(messages),
+        )
+
+    elif req_type == "image":
         # Async image job.
         if not req.prompt:
             raise HTTPException(400, "image requires prompt")
@@ -893,7 +915,7 @@ async def unified_generate(req: GenerateRequest):
             log_event("job_submit_failed", job_id=job.id, error=str(e))
             raise HTTPException(502, f"job submission failed: {e}")
 
-    elif req.type == "video":
+    elif req_type == "video":
         # Async video job (stubbed).
         if not req.prompt:
             raise HTTPException(400, "video requires prompt")
@@ -917,7 +939,7 @@ async def unified_generate(req: GenerateRequest):
             raise HTTPException(502, f"job submission failed: {e}")
 
     else:
-        raise HTTPException(400, f"unknown request type: {req.type}")
+        raise HTTPException(400, f"unknown request type: {req_type}")
 
 
 @app.post("/v1/jobs")

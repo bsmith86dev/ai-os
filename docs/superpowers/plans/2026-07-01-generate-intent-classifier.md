@@ -1,5 +1,12 @@
 # /v1/generate Intent Classifier Implementation Plan
 
+> **Superseded (2026-08-01):** This plan would use `local-hermes` to classify
+> every untyped request, which conflicts with the stack's on-demand GPU
+> invariant. The implementation follows
+> `docs/superpowers/plans/2026-08-01-integrate-generate-intent-classifier.md`
+> and uses a deterministic, GPU-free classifier instead. This file remains as
+> historical design context.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Let `POST /v1/generate` accept a bare `{"prompt": "..."}` and infer whether it's a chat, image, or video request, instead of requiring the caller to already know and specify `type`.

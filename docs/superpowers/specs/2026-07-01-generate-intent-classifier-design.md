@@ -1,5 +1,11 @@
 # Intent classifier for POST /v1/generate
 
+> **Implementation note (2026-08-01):** The original proposal used a live
+> `local-hermes` request for classification. The integrated design instead uses
+> a conservative, deterministic classifier so intent detection never starts a
+> GPU workload. See
+> `docs/superpowers/plans/2026-08-01-integrate-generate-intent-classifier.md`.
+
 ## Context
 
 `orchestrator/main.py` already implements a unified generation dispatcher:
@@ -30,30 +36,25 @@ coordination logic.
 
 1. **`GenerateRequest.type` becomes optional** (`str | None = None`).
 
-2. **New helper `_classify_intent(prompt: str) -> str`**, returning one of
-   `"chat"`, `"image"`, `"video"`:
-   - Calls the existing `route("local-hermes", messages, gpu_lane="LLM",
-     stream=False)` helper with a short classification prompt (single
-     user message asking for a one-word classification).
-   - Parses the completion text for one of the three keywords (case
-     insensitive substring match, first match wins).
-   - Defaults to `"chat"` if the response doesn't clearly match — this is
-     the safe default: it never silently triggers a GPU-heavy image/video
-     job on a misread, and chat is always available.
-   - No structured output / guided decoding — plain text parsing is
-     proportionate for a convenience feature, not a safety-critical path.
+2. **New helper `classify_generate_intent(prompt: str) -> str`** in
+   `orchestrator/generate_intent.py`, returning one of `"chat"`, `"image"`,
+   `"video"`:
+   - Uses narrow, command-shaped rules for explicit image and video requests.
+   - Does not call a model, service, network, or GPU.
+   - Defaults to `"chat"` when the request is incidental, quoted, or
+     ambiguous. This avoids silently launching a GPU-heavy media job.
 
-3. **`unified_generate` calls `_classify_intent` when `req.type` is `None`**
-   and `req.prompt` is set, then falls through to the *existing* per-type
-   branches unchanged.
+3. **`unified_generate` calls `classify_generate_intent` when `req.type` is
+   `None`** and `req.prompt` is set, then falls through to the *existing*
+   per-type branches unchanged.
 
 4. **Shape reconciliation for the chat branch:** today, chat requires
    `model` + `messages` (a list); image/video take a bare `prompt` string.
    If classification resolves to `"chat"` and the caller only supplied
    `prompt` (no `model`/`messages`), synthesize:
    - `messages = [{"role": "user", "content": prompt}]`
-   - `model = "local-hermes"` (the resident default, matches
-     `GRAPH_LLM_MODEL`'s existing local-first default elsewhere in the repo)
+   - `model = "local-llm"` (the CPU-backed default, so classification and
+     ordinary inferred chat do not wake a heavy GPU service)
 
 5. **Everything downstream is untouched.** No changes to `services/job-worker`,
    `orchestrator/jobs/`, `GET /v1/jobs/{job_id}`, or any compose file. This
@@ -73,12 +74,12 @@ coordination logic.
 
 ## Testing
 
-- Unit-level: `_classify_intent` against a handful of representative
-  prompts ("draw me a...", "write a poem about...", "make a video of...",
-  and an ambiguous one) — assert the expected bucket, and assert the
-  ambiguous case falls back to `"chat"`.
+- Unit-level: `classify_generate_intent` against representative direct,
+  incidental, quoted, and ambiguous prompts. Assert direct media commands
+  route correctly and everything uncertain falls back to `"chat"`.
 - Integration: `POST /v1/generate` with only `{"prompt": ...}` for each of
   the three intents, asserting the same behavior as the existing explicit-
   `type` tests (image returns `{job_id, status: queued, type: image}`;
   video returns the same shape then fails via the worker's existing stub;
-  chat returns an inline completion).
+  chat returns an inline completion). Also assert explicit `type` bypasses
+  inference and inferred chat defaults to `local-llm`.

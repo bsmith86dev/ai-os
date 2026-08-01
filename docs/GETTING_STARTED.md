@@ -272,6 +272,21 @@ curl -s http://127.0.0.1:8001/v1/images/generations \
   }' | jq .
 ```
 
+For a simpler caller, `/v1/generate` can infer an explicit image or video
+command from a bare prompt:
+
+```bash
+curl -s http://127.0.0.1:8001/v1/generate \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"draw me a small robot"}' | jq .
+```
+
+Explicit `type` values (`chat`, `image`, or `video`) remain supported and take
+precedence. Inference is deliberately conservative: ambiguous prompts default
+to chat, and inferred chat uses the CPU-backed `local-llm`, so intent detection
+does not wake an unrelated heavy GPU service. Image and video requests continue
+through the existing job queue and GPU coordination paths.
+
 Response:
 ```json
 {
