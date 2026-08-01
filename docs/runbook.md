@@ -1,182 +1,376 @@
 # ai-os Runbook
 
-Incident playbooks for common failure modes. Each section: symptoms → diagnosis → fix → verification.
+Incident playbooks for the canonical six-file Compose project. Run every command
+from the repository root. The `./ai-stack` launcher supplies the correct project
+name, project directory, `.env`, and Compose files without printing secret
+values.
+
+Start every investigation with a non-destructive snapshot:
+
+```bash
+./ai-stack config
+./ai-stack status
+./ai-stack gpu-status
+```
+
+Do **not** use `docker compose down -v`, Docker prune, or deletion of
+bind-mounted directories (`data/`, `hf-cache/`, `models/`, or `secrets/`) as a
+troubleshooting step. Those actions can destroy persistent state or expensive
+model caches.
 
 ---
 
-## GPU stuck / OOM
+## Compose config failure
 
 **Symptoms**
-- `nvidia-smi` shows VRAM pinned at near-full with no active process.
-- Models fail to load with `CUDA out of memory`.
-- New requests timeout while old containers report healthy.
+
+- A launcher command exits before creating or starting a container.
+- Compose reports a YAML, interpolation, missing file, or required-variable
+  error.
 
 **Diagnosis**
-```bash
-nvidia-smi
-docker stats --no-stream
-make status
-```
-Identify the container hogging VRAM. The GPU traffic controller (`orchestrator/gpu_controller.py`) only evicts `ai-comfyui`; if a different service holds memory, it must be restarted manually.
 
-**Fix**
-1. If `ai-comfyui` is the culprit:
-   ```bash
-   docker compose stop ai-comfyui
-   ```
-2. If `ai-vision` or `ollama` is stuck:
-   ```bash
-   docker compose restart ai-vision
-   # or
-   docker compose restart ollama
-   ```
-3. If all else fails, full reset:
-   ```bash
-   docker compose down
-   nvidia-smi --gpu-reset  # may require sudo
-   docker compose up -d
-   ```
+```bash
+./ai-stack config
+```
+
+Do not fall back to a shorter bare `docker compose` command: it may omit one of
+the six required files or resolve paths against the wrong directory. Common
+causes are malformed YAML, a missing `.env`, a required variable whose value is
+unset, or a service attached to an undefined network.
+
+**Fix and verification**
+
+Correct only the reported repository configuration, without displaying `.env`
+contents, then rerun:
+
+```bash
+./ai-stack config
+./ai-stack status
+```
+
+`config` must exit zero before any Compose milestone is committed.
+
+---
+
+## Bind path incorrectly rooted below `compose/`
+
+**Symptoms**
+
+- A service sees an empty directory even though the expected repository data is
+  present.
+- A resolved mount source contains `/ai-os/compose/data`,
+  `/ai-os/compose/hf-cache`, or another unexpected `/compose/` prefix.
+
+**Diagnosis**
+
+List resolved bind sources for the default/core services without printing
+service environment values:
+
+```bash
+./ai-stack compose config --format json \
+  | jq -r '[.services[]?.volumes[]? | select(.type == "bind") | .source] | unique[]'
+```
+
+Profile-less `config` omits optional profile services. Add the target service's
+profile before `config`; for example, to inspect media-router mounts:
+
+```bash
+./ai-stack compose --profile media config --format json \
+  | jq -r '[.services[]?.volumes[]? | select(.type == "bind") | .source] | unique[]'
+```
+
+For an existing container, inspect only its mount map:
+
+```bash
+docker inspect --format '{{range .Mounts}}{{println .Source "->" .Destination}}{{end}}' <container>
+```
+
+Canonical relative paths resolve from the repository root because the launcher
+sets `--project-directory`. If the source is below `compose/`, verify that the
+command came through `./ai-stack` and that the Compose entry itself is rooted as
+intended.
 
 **Verification**
+
 ```bash
-make health
-curl -s http://127.0.0.1:8001/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model":"local-llm","messages":[{"role":"user","content":"ok?"}]}'
+./ai-stack config
+./ai-stack compose --profile media config --format json \
+  | jq -r '[.services[]?.volumes[]? | select(.type == "bind") | .source] | unique[]'
 ```
+
+Do not move, copy, or delete the existing bind-mounted directory to compensate
+for a bad resolved path.
+
+---
+
+## GPU target container has not been created
+
+**Symptoms**
+
+- The orchestrator reports `No such container` when it tries to select a heavy
+  lane.
+- `./ai-stack gpu-status` shows no row for the requested target.
+
+**Diagnosis**
+
+```bash
+./ai-stack gpu-status
+./ai-stack compose logs --tail=100 ai-orchestrator
+```
+
+**Fix**
+
+Create and start exactly the target you need through its launcher command:
+
+```bash
+./ai-stack hermes
+# or: ./ai-stack coder
+# or: ./ai-stack vision
+# or: ./ai-stack comfy
+```
+
+The selected command stops competing heavy containers first and uses a scoped
+`up --no-deps` for its target. It does not remove containers, volumes, data, or
+model caches. First use may pull an image, build it, or download model weights.
+
+---
+
+## Heavy-lane readiness timeout or OOM
+
+**Symptoms**
+
+- A heavy launcher command reports that its target did not become ready before
+  the timeout.
+- Logs contain `CUDA out of memory`, a model download error, or a failed health
+  probe.
+- `nvidia-smi` shows a competing process still occupying VRAM.
+
+**Diagnosis**
+
+```bash
+./ai-stack gpu-status
+./ai-stack status
+./ai-stack compose logs --tail=200 <target-service>
+df -h .
+```
+
+On a first start, distinguish active image/model download from a stalled or OOM
+process. Do not start another heavy target while diagnosing the first.
+
+**Safe recovery**
+
+```bash
+./ai-stack gpu-stop
+./ai-stack gpu-status
+```
+
+After VRAM is released and disk capacity is adequate, retry only the required
+target with `./ai-stack hermes`, `coder`, `vision`, or `comfy`. A failed start is
+reported to the caller; the controller does not mark that lane active or
+automatically restore an earlier service.
+
+---
+
+## GPU stop and status
+
+Use these before and after any heavy workload switch:
+
+```bash
+./ai-stack gpu-status
+./ai-stack gpu-stop
+./ai-stack gpu-status
+```
+
+`gpu-stop` stops the managed Hermes, coder, vision, and ComfyUI services plus the
+known legacy HunyuanVideo and voice-clone containers when present. It does not
+stop CPU Ollama or CPU Florence detection, and it does not delete anything.
+
+---
+
+## n8n is healthy internally but unavailable on localhost
+
+The repository configuration publishes n8n only on
+`http://127.0.0.1:5678`. It intentionally does not expose n8n publicly.
+
+**Diagnosis**
+
+```bash
+./ai-stack status
+docker inspect --format '{{json .HostConfig.PortBindings}}' ai-n8n
+curl -fsS http://127.0.0.1:5678/ >/dev/null
+```
+
+If the container is healthy but the inspection output has no localhost binding,
+the live container likely predates the repository change. Documentation checks
+do not recreate it; scoped runtime application belongs to Task 8.
+
+After the Task 8 diff and runtime action are approved, recreate only n8n while
+preserving its bind-mounted state:
+
+```bash
+./ai-stack compose up -d --no-deps --force-recreate n8n
+./ai-stack status
+curl -fsS http://127.0.0.1:5678/ >/dev/null
+```
+
+Do not add a wildcard host binding or start nginx as a workaround.
+
+---
+
+## media-router import failure or missing network
+
+The media-router is intentionally limited to local startup, health, and
+packaging troubleshooting. It exposes no generation or job API; real generation
+stays behind the orchestrator's GPU scheduling and provenance controls.
+
+**Missing `ai-media-net`**
+
+The Compose service joins an external local Docker network. Check it without
+changing state:
+
+```bash
+docker network inspect ai-media-net
+```
+
+If Docker reports that it does not exist, create only that local bridge, then
+start the service:
+
+```bash
+docker network create ai-media-net
+./ai-stack media
+```
+
+This network creation does not publish a host port. The repository mapping is
+localhost-only at `127.0.0.1:8080`.
+
+**`Could not import module "router"`**
+
+Inspect the configured build context, working directory, command, and live logs
+without displaying environment values:
+
+```bash
+./ai-stack compose --profile media config --format json \
+  | jq '.services["media-router"] | {build, working_dir, command, volumes, ports}'
+./ai-stack compose logs --tail=200 media-router
+docker inspect --format 'WorkingDir={{.Config.WorkingDir}} Cmd={{json .Config.Cmd}}' media-router
+```
+
+The expected image uses `/app`, copies only the health-only `router.py` into
+that directory, and launches `python -m uvicorn router:app --host 0.0.0.0
+--port 8080`. The app exposes exactly `GET /health`. A bind mount over `/app`, a
+different working directory, or a command pointing at the wrong module
+recreates the import failure.
+
+After packaging is corrected and reviewed:
+
+```bash
+./ai-stack media
+curl -fsS http://127.0.0.1:8080/health
+```
+
+---
+
+## nginx is excluded from core
+
+`./ai-stack core` intentionally does not start nginx because the current nginx
+service binds host port 80. Confirm its state with:
+
+```bash
+./ai-stack status
+./ai-stack compose stop nginx
+```
+
+Changing nginx public routing, firewall rules, DNS, Cloudflare, or Windows
+settings requires explicit user approval and is not part of this milestone. Do
+not start nginx or publish any service beyond localhost to troubleshoot local
+access.
 
 ---
 
 ## Model fails to load
 
 **Symptoms**
-- Service shows `Up` but `/healthz` returns `ready: false`.
-- Container logs show `huggingface_hub` retry warnings or `OOM`.
+
+- A service is running but its readiness endpoint remains unavailable.
+- Logs show Hugging Face retries, an incompatible CUDA/PyTorch build, or OOM.
 
 **Diagnosis**
+
 ```bash
-docker logs ai-detect 2>&1 | tail -50
-docker logs ai-vision 2>&1 | tail -50
-ls -lh hf-cache/
-df -h hf-cache/
+./ai-stack status
+./ai-stack gpu-status
+./ai-stack compose logs --tail=200 <service>
+df -h .
 ```
 
-**Common causes**
-- HF download interrupted → partial files in `hf-cache/`.
-- Out of disk under `hf-cache/`.
-- For Florence-2: transformers >= 4.46 SDPA dispatch incompat (fixed in commit 0c50506 via `attn_implementation="eager"`).
-
-**Fix**
-1. Verify disk: `df -h .`
-2. Clear partial download if size mismatch:
-   ```bash
-   docker compose stop ai-detect
-   rm -rf hf-cache/<corrupted-model-dir>
-   docker compose up -d ai-detect
-   ```
-3. Tail logs as the service restarts:
-   ```bash
-   docker logs -f ai-detect
-   ```
+RTX 5090 workloads require a compatible Blackwell image (CUDA 12.8+ and
+PyTorch 2.6+). An interrupted cache download or insufficient disk may also be
+visible in logs. Do not delete `hf-cache/` or model directories. Stop the target
+with `./ai-stack compose stop <service>` and obtain explicit approval before any
+cache repair or image replacement.
 
 ---
 
 ## Voice clone refuses to start
 
-**Symptoms**
-- `ai-tts-clone` exits immediately after `docker compose up`.
-- Logs show: `REFUSING TO START: CONSENT_VOICE_CLONE != '1'`
+The consent-gated clone service is separate from canonical `./ai-stack voice`.
+Its `compose/voice-clone.yml` fragment is outside the six-file project and the
+service refuses startup unless both the global consent flag and a per-subject
+consent token are valid.
 
-**Diagnosis**
-This is intentional — the voice-clone service refuses startup unless explicit consent flags are set. See [CLAUDE.md](../CLAUDE.md) "Hard rules".
+After confirming the legal right to clone the voice and intentionally preparing
+the required consent values, its separate command is:
 
-**Fix**
-1. Confirm you have legal right to clone the target voice.
-2. Set in `.env`:
-   ```
-   CONSENT_VOICE_CLONE=1
-   AIOS_CONSENT_HMAC_KEY=<long random>
-   ```
-3. Mint a per-subject consent token:
-   ```bash
-   python -m safety.consent mint \
-     --subject me-2026-05 \
-     --sample voice.wav \
-     --expires 2027-05-09
-   ```
-4. Bring up explicitly:
-   ```bash
-   docker compose -f docker-compose.yml -f compose/voice-clone.yml \
-     --profile voice-clone up -d ai-tts-clone
-   ```
-
----
-
-## Compose config errors
-
-**Symptoms**
-- `docker compose ps` errors out with YAML parse issues.
-- `docker compose up` fails before any container starts.
-
-**Diagnosis**
 ```bash
-docker compose config -q
-docker compose config | head -50
+docker compose -f docker-compose.yml -f compose/voice-clone.yml \
+  --profile voice-clone up -d --no-deps ai-tts-clone
 ```
 
-**Common causes**
-- Trailing tabs in a heredoc-written YAML file.
-- A new service in `compose/*.yml` without `networks: [ai-network]`.
-- Missing `.env` value referenced as `${VAR:?required}`.
-
-**Fix**
-1. Show the offending line:
-   ```bash
-   docker compose config 2>&1 | grep -A2 -i error
-   ```
-2. Fix YAML; re-validate.
-
----
-
-## Disk full under hf-cache/
-
-**Symptoms**
-- New model pulls fail with `No space left on device`.
-- `df -h` shows < 5 GB free.
-
-**Fix**
-1. List largest cached models:
-   ```bash
-   du -h hf-cache/ | sort -h | tail -10
-   ```
-2. Remove a model you're not using:
-   ```bash
-   rm -rf hf-cache/models--<author>--<name>
-   ```
-3. (Optional) Switch `HF_HOME` to a larger volume — update `.env` and recreate services.
+This bare Compose command is the documented exception because the fragment is
+not part of the launcher project. It is GPU-heavy; `./ai-stack gpu-stop` stops
+the known legacy clone container when present.
 
 ---
 
 ## Secret rotation
 
-**When to rotate**
-- Quarterly cadence; or
-- After suspected leak; or
-- When changing team membership.
+Credential rotation is not a general troubleshooting step and requires explicit
+approval. `make rotate-secrets` changes repository-local credentials, and
+rotating `AIOS_CONSENT_HMAC_KEY` invalidates existing voice/face consent tokens.
+Plan the affected service restarts and use `./ai-stack compose stop <service>`
+plus the appropriate launcher start command; do not rotate credentials during
+this milestone.
 
-**How**
+---
+
+## Safe rollback and service restart
+
+Stop only the affected canonical service while preserving all state:
+
 ```bash
-make rotate-secrets
-docker compose down && docker compose up -d
+./ai-stack compose stop <service>
+./ai-stack status
 ```
 
-**What is NOT rotated** (manual action required):
-- `OPENAI_API_KEY` — rotate in platform.openai.com
-- `ANTHROPIC_API_KEY` — rotate in console.anthropic.com
-- `NGC_API_KEY` — rotate in ngc.nvidia.com
-- `CF_API_KEY` — rotate in Cloudflare dashboard
+For heavy services, prefer the lane controls:
 
-**Warning**: rotating `AIOS_CONSENT_HMAC_KEY` invalidates every existing voice/face consent token. Re-mint after rotation.
+```bash
+./ai-stack gpu-stop
+./ai-stack gpu-status
+```
+
+After a reviewed configuration rollback, start only the required scope:
+
+```bash
+./ai-stack core
+./ai-stack compose up -d --no-deps <cpu-service>
+```
+
+Never use `down -v`, Docker prune, or delete a bind-mounted directory during
+rollback. If recovery would require replacing a database, recreating a volume,
+changing credentials, or changing public routing, stop and obtain explicit user
+approval.
 
 ---
 
@@ -184,9 +378,10 @@ docker compose down && docker compose up -d
 
 | Symptom | First place to check |
 |---|---|
-| Chat returns generic error | `docker logs ai-orchestrator` |
-| Image gen never returns | `docker logs ai-comfyui` |
-| STT garbled | `docker logs ai-stt` + verify ffmpeg in image |
-| Detect 503 | `docker logs ai-detect` (often: model still warming) |
-| Health endpoint 200 but request 500 | `docker logs <service>` while replaying request |
-| Everything slow | `nvidia-smi`, `docker stats --no-stream`, `make status` |
+| Canonical config fails | `./ai-stack config` |
+| Service is stopped or unhealthy | `./ai-stack status` |
+| Heavy service times out or OOMs | `./ai-stack gpu-status` and scoped service logs |
+| Chat returns a model error | `./ai-stack compose logs --tail=100 ai-orchestrator` |
+| n8n is unreachable locally | Inspect `ai-n8n` port bindings; do not add a public route |
+| media-router import fails | Inspect its working directory, command, and package layout |
+| Everything is slow | `./ai-stack gpu-status` and `docker stats --no-stream` |

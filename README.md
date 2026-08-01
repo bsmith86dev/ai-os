@@ -38,12 +38,36 @@ The running stack (Docker Compose):
 ```bash
 cp .env.example .env
 # fill in passwords (see docs/GETTING_STARTED.md §2)
-make preflight   # verify host
-make up          # start the stack
-make health      # confirm every service is OK
+make preflight       # verify host
+./ai-stack config    # validate the canonical six-file Compose project
+./ai-stack core      # start the CPU/core services
+./ai-stack status    # show existing project containers, including stopped ones
+./ai-stack gpu-status
 ```
 
-UI: http://localhost:3080 · API: http://127.0.0.1:8001
+`core` excludes nginx and every GPU-heavy service. Repository configuration
+publishes n8n only on http://127.0.0.1:5678 after `core` starts; an older live
+container may not show that binding until it is safely recreated in the runtime
+application milestone. LibreChat remains at http://localhost:3080 and the API
+at http://127.0.0.1:8001.
+
+Start optional services only when you need them:
+
+| Command | Starts or performs |
+|---|---|
+| `./ai-stack hermes` | Hermes vLLM; stops competing heavy GPU containers first |
+| `./ai-stack coder` | Coder vLLM; stops competing heavy GPU containers first |
+| `./ai-stack vision` | Vision vLLM; stops competing heavy GPU containers first |
+| `./ai-stack comfy` | ComfyUI; stops competing heavy GPU containers first |
+| `./ai-stack voice` | CPU STT and TTS services |
+| `./ai-stack media` | Local media-router at http://127.0.0.1:8080 |
+| `./ai-stack detect` | CPU detection/OCR service |
+| `./ai-stack jobs` | Background job worker |
+| `./ai-stack gpu-stop` | Stop all managed heavy GPU workloads |
+
+The media-router is intentionally health-only: it supports local startup and
+packaging checks, while generation stays behind the orchestrator's GPU and
+provenance controls.
 
 Full walkthrough — including curl examples for chat, voice, image gen, detection, RAG, and agents — in **[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)**.
 
@@ -53,18 +77,20 @@ Full walkthrough — including curl examples for chat, voice, image gen, detecti
 .
 ├── orchestrator/        # FastAPI router + GPU traffic controller (active)
 ├── rag/                 # RAG ingestion (legacy; being wired in Phase 4)
-├── rag-worker/          # ingest worker (not yet in compose)
+├── rag-worker/          # core RAG ingest/retrieval worker
 ├── comfyui-src/         # ComfyUI source mirror
 ├── ComfyUI-Manager/     # ComfyUI custom-nodes manager
 ├── librechat/           # LibreChat config
+├── compose/             # canonical six-file Compose project
+├── ai-stack             # canonical selective-service launcher
 ├── traefik/             # (Phase 6 — replaces nginx ingress)
 ├── data/                # runtime state (git-ignored)
 ├── hf-cache/            # Hugging Face model cache (git-ignored)
 ├── models/              # local model weights (git-ignored)
 ├── archive/             # quarantined cruft (Phase 1 batch B)
-├── docker-compose.yml   # active stack
+├── docker-compose.yml   # legacy/separate-fragment compatibility
 ├── ARCHITECTURE.md      # current vs target architecture
-└── CLAUDE.md            # working agreement for AI-assisted edits
+└── AGENTS.md            # working agreement for AI-assisted edits
 ```
 
 ## Capability map
@@ -99,4 +125,4 @@ Full walkthrough — including curl examples for chat, voice, image gen, detecti
 - **[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)** — setup + walkthrough of every capability with curl examples
 - [docs/runbook.md](docs/runbook.md) — incident playbooks (GPU stuck, OOM, model load failures…)
 - [ARCHITECTURE.md](ARCHITECTURE.md) — current state, target state, and the path between
-- [CLAUDE.md](CLAUDE.md) — conventions for AI-assisted edits in this repo
+- [AGENTS.md](AGENTS.md) — working agreement for AI-assisted edits in this repo

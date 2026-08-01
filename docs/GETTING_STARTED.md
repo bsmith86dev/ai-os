@@ -72,39 +72,62 @@ If anything **fails**, fix before continuing. Common fixes:
 
 ### 2c. (First-time only) Pull the LLM models you want
 
-The Ollama container will auto-pull models on first use, but you can warm them now:
+Validate the canonical six-file project, then start its core services. The
+launcher always supplies the repository `.env`, project directory, project name,
+and all six Compose files:
 
 ```bash
-docker compose up -d ollama
+./ai-stack config
+./ai-stack core
+```
+
+The Ollama container will auto-pull models on first use, but you can warm them
+after core is running:
+
+```bash
 docker exec -it ai-ollama ollama pull llama3.1:8b
 docker exec -it ai-ollama ollama pull qwen2.5-coder:7b
 ```
 
-vLLM, Florence-2, Whisper, and Kokoro pull weights to `hf-cache/` on first start of each service. First boot of those is slow (~minutes per model). Subsequent restarts are fast.
+vLLM, Florence-2, Whisper, and Kokoro pull weights to `hf-cache/` on the
+first start of each service. A first `hermes`, `coder`, `vision`, `comfy`,
+`voice`, or `detect` start may pull images, build an image, and download model
+weights, so it can take several minutes. Subsequent starts reuse the containers,
+volumes, data, and model caches.
 
 ---
 
 ## 3. Start the stack
 
 ```bash
-make up
+./ai-stack config
+./ai-stack core
+./ai-stack status
+./ai-stack gpu-status
 ```
 
-This is `docker compose up -d` — it brings up every service except the `gen` and `voice-clone` profiles (those are opt-in for safety/cost reasons).
+`core` starts the long-running CPU/infrastructure services. It intentionally
+excludes nginx and every GPU-heavy service. CPU Ollama stays available without
+occupying the RTX 5090 because CUDA is hidden from that container.
 
-Verify everything came up healthy:
+Start exactly one heavy GPU lane on demand:
 
 ```bash
-make status   # services + GPU + endpoints summary
-make health   # actually hits each /healthz endpoint
+./ai-stack hermes     # general Hermes vLLM
+./ai-stack coder      # coding vLLM
+./ai-stack vision     # multimodal vLLM
+./ai-stack comfy      # ComfyUI
+./ai-stack gpu-stop   # release managed heavy GPU workloads
 ```
 
-A healthy stack shows:
-- All services `Up` (some `(healthy)`, others just `Up` because they don't define healthchecks).
-- GPU has ~4 GB used at idle (Ollama keeps the default model warm).
-- Every endpoint in `make health` reports `OK`.
+Each heavy start stops competing heavy containers before starting its selected
+target. It does not remove containers, volumes, data, or model caches, and it
+does not automatically restore the previously selected service. Choose the next
+heavy service explicitly.
 
-If something is `unhealthy` or `Exited`, jump to the relevant section of [runbook.md](runbook.md).
+Use `./ai-stack status` and `./ai-stack gpu-status` for verification. If a
+service is `unhealthy` or `Exited`, jump to the relevant section of
+[runbook.md](runbook.md).
 
 ---
 
@@ -125,10 +148,15 @@ Internal docker-network URLs (`ai-*:port`) are how services talk to each other. 
 | **RAG worker** | n/a | `rag-worker:9001` | Ingest + vector search |
 | **Qdrant** | http://127.0.0.1:6333 | `ai-qdrant:6333` | Vector DB |
 | **ComfyUI** *(opt-in)* | http://127.0.0.1:8188 | `ai-comfyui:8188` | Image generation |
-| **n8n** | http://localhost:15678 | n/a | Low-code workflows |
-| **Traefik dash** | http://localhost:8081 | n/a | Reverse proxy admin |
+| **n8n** | http://127.0.0.1:5678 | `n8n:5678` | Local-only low-code workflows after core starts |
+| **media-router** *(opt-in)* | http://127.0.0.1:8080 | `media-router:8080` | Local health-only packaging service |
 
 **The golden rule:** clients should talk to the **orchestrator** (`8001`), not to individual services. The orchestrator handles GPU eviction, memory logging, consent gates, and routing. Direct service access is for debugging only.
+
+The repository n8n configuration is localhost-only. If n8n was already running
+before that configuration changed, its live container may still need the scoped
+Task 8 recreation described in [runbook.md](runbook.md). No public reverse proxy
+is started by `core`.
 
 ---
 
@@ -163,7 +191,12 @@ The model routing keywords (case-insensitive):
 
 ### 5.2 Voice loop — hear, think, speak
 
-One HTTP call does STT → LLM → TTS:
+Start the canonical CPU STT/TTS pair, then one HTTP call does STT → LLM →
+TTS:
+
+```bash
+./ai-stack voice
+```
 
 ```bash
 # Record a short clip with arecord, ffmpeg, or paste an existing wav
@@ -184,7 +217,10 @@ curl -sD - -o reply.wav -X POST http://127.0.0.1:8001/v1/voice/turn \
 
 ### 5.3 Voice cloning (consent-gated)
 
-This is **off by default**. To enable:
+This is **off by default** and is not what `./ai-stack voice` starts.
+`compose/voice-clone.yml` is intentionally outside the canonical six-file
+project, so the narrowly scoped bare Compose command below is intentional. To
+enable it:
 
 ```bash
 # 1. Set consent flag in .env
@@ -197,8 +233,9 @@ python -m safety.consent mint \
   --expires 2027-05-09 \
   > consent.token
 
-# 3. Bring up the clone profile
-docker compose --profile voice-clone up -d ai-tts-clone
+# 3. Bring up only the separate clone service
+docker compose -f docker-compose.yml -f compose/voice-clone.yml \
+  --profile voice-clone up -d --no-deps ai-tts-clone
 
 # 4. Clone — sample MUST be the same wav the token was minted for
 curl -s -X POST http://127.0.0.1:8005/v1/audio/speech-clone \
@@ -213,13 +250,16 @@ The service refuses any request whose sample doesn't match the hash inside the t
 
 ### 5.4 Image generation
 
-ComfyUI is in the `gen` profile. Start it on demand:
+Start ComfyUI on demand. This stops the competing Hermes, coder, and vision
+heavy containers first:
 
 ```bash
-docker compose --profile gen up -d ai-comfyui
+./ai-stack comfy
 ```
 
-Wait ~30 seconds for it to load, then:
+A subsequent warm start may take about 30 seconds. The first start can take
+several minutes while images and weights are prepared; the launcher waits up to
+10 minutes for ComfyUI readiness. Once it reports ready:
 
 ```bash
 # Generate via orchestrator (recommended — logs provenance + handles GPU eviction)
@@ -252,13 +292,32 @@ curl -s http://127.0.0.1:8001/v1/images/workflows | jq .
 
 Each generated PNG carries embedded provenance metadata (model, prompt, seed, hash) in PNG text chunks, and every generation is logged to `data/memory/events.jsonl`.
 
-**The GPU controller automatically evicts ComfyUI when an LLM/vision request comes in, and restores it on the next image request.** No manual coordination needed.
+The controller serializes heavy-lane requests, but it does not automatically
+restore a previously evicted service. Use `./ai-stack hermes`, `coder`,
+`vision`, or `comfy` to select the next heavy workload explicitly, and use
+`./ai-stack gpu-stop` when finished.
 
-### 5.5 Detection / VQA (Florence-2)
+### 5.5 Media-router health (local-only)
+
+The media-router is intentionally health-only. Start it for local packaging and
+health checks; it exposes no generation or job API. Real generation stays behind
+the orchestrator so GPU scheduling and provenance remain enforced.
+
+```bash
+./ai-stack media
+curl -fsS http://127.0.0.1:8080/health
+```
+
+See [runbook.md](runbook.md#media-router-import-failure-or-missing-network)
+if the module import or external Docker network fails.
+
+### 5.6 Detection / VQA (Florence-2)
 
 Multi-task image understanding via one endpoint:
 
 ```bash
+./ai-stack detect
+
 curl -s http://127.0.0.1:8001/v1/detect \
   -F "image=@photo.jpg" \
   -F "task=caption"            # → "a cat sitting on a windowsill"
@@ -279,7 +338,7 @@ curl -s http://127.0.0.1:8001/v1/detect \
 
 All task names: `caption`, `detailed_caption`, `more_detailed_caption`, `od`, `detect`, `ocr`, `ocr_with_region`, `ground`, `phrase_grounding`, `region_proposal`, `dense_caption`.
 
-### 5.6 RAG — ingest documents, ask questions
+### 5.7 RAG — ingest documents, ask questions
 
 **Ingest** (chunks → embeds → stores in Qdrant):
 
@@ -304,7 +363,7 @@ curl -s -X POST http://127.0.0.1:8001/v1/rag/query \
 curl -s http://127.0.0.1:8001/v1/rag/stats | jq .
 ```
 
-### 5.7 Agents (pydantic-ai)
+### 5.8 Agents (pydantic-ai)
 
 List registered agents:
 
@@ -326,7 +385,7 @@ To **add a new agent**, use the scaffolding skill:
 ```
 That creates `orchestrator/agents/<name>.py` with a working pydantic-ai template; register it in `orchestrator/agents/__init__.py`.
 
-### 5.8 Episodic memory recall
+### 5.9 Episodic memory recall
 
 Every chat, agent run, voice turn, and image gen is logged. Recall recent turns:
 
@@ -347,35 +406,54 @@ Stored at `data/memory/episodic.sqlite` and `data/memory/events.jsonl` — both 
 
 ## 6. Day-to-day operations
 
-### Makefile cheat sheet
+### Canonical launcher cheat sheet
 
 | Command | What it does |
 |---|---|
-| `make up` | Start the stack |
-| `make down` | Stop the stack (keeps volumes) |
-| `make ps` | Show running services |
-| `make logs SERVICE=ai-orchestrator` | Tail one service's logs |
-| `make logs` | Tail everything (very chatty) |
-| `make status` | Services + GPU + endpoint summary |
-| `make health` | Hit each `/healthz` and report |
-| `make restart` | Restart all services |
+| `./ai-stack config` | Validate the canonical six-file configuration |
+| `./ai-stack core` | Start core services, excluding nginx and heavy GPU services |
+| `./ai-stack status` | Show existing project containers, including stopped ones |
+| `./ai-stack hermes` | Select the Hermes heavy GPU workload |
+| `./ai-stack coder` | Select the coder heavy GPU workload |
+| `./ai-stack vision` | Select the vision heavy GPU workload |
+| `./ai-stack comfy` | Select the ComfyUI heavy GPU workload |
+| `./ai-stack voice` | Start CPU STT and TTS |
+| `./ai-stack media` | Start the local media-router for health/troubleshooting |
+| `./ai-stack detect` | Start CPU Florence-2 detection |
+| `./ai-stack jobs` | Start the background job worker |
+| `./ai-stack gpu-stop` | Stop managed and known legacy heavy GPU containers |
+| `./ai-stack gpu-status` | Show heavy container state and `nvidia-smi` |
+| `./ai-stack compose logs -f ai-orchestrator` | Tail one canonical service |
+| `./ai-stack compose stop <service>` | Stop named canonical services without deleting data |
+
+The Makefile still provides repository maintenance commands that are not
+Compose lifecycle shortcuts:
+
+| Command | What it does |
+|---|---|
 | `make bench` | Run latency benchmarks (pytest) |
 | `make preflight` | Re-run host checks |
-| `make rotate-secrets` | Regenerate internal secrets in `.env` |
+| `make rotate-secrets` | Regenerate internal secrets in `.env` (intentional credential rotation only) |
 | `make archive-cruft DRY_RUN=0` | Move stale files to `archive/` |
-| `make clean` | **Destructive** — removes containers + volumes |
 
 ### When you stop using the machine
 
 ```bash
-make down   # keeps your data and caches
+./ai-stack gpu-stop
+./ai-stack compose stop ai-stt ai-tts media-router ai-detect ai-job-worker
+./ai-stack compose stop   # stop core/default services
 ```
+
+These stop commands keep containers, volumes, data, and caches.
 
 To free GPU memory without stopping everything:
 
 ```bash
-docker compose stop ai-comfyui ai-vision
+./ai-stack gpu-stop
 ```
+
+Never use `down -v`, Docker prune, or delete bind-mounted directories as a
+routine stop or troubleshooting step.
 
 ### Updating models
 
@@ -387,7 +465,7 @@ docker exec -it ai-ollama ollama pull <model>:<tag>
 **HuggingFace-pulled models (vLLM, Florence-2, Whisper, Kokoro):**
 Change the model env var in `.env` (e.g., `FLORENCE_MODEL=microsoft/Florence-2-large`), then:
 ```bash
-docker compose up -d --force-recreate <service>
+./ai-stack compose up -d --no-deps --force-recreate <service>
 ```
 First boot pulls the new weights.
 
@@ -406,19 +484,21 @@ These are the **load patterns** that match the GPU controller's design:
 
 ### Pattern A — Chat-heavy, occasional gen
 
-- Keep the stack up 24/7.
-- Use LibreChat for chat.
-- Generate images ad-hoc; ComfyUI gets evicted by the controller when you switch back to chat.
-- **No manual action needed** — this is the default behavior.
+- Keep `./ai-stack core` services up.
+- Use CPU Ollama through LibreChat for routine chat without reserving VRAM.
+- Run `./ai-stack hermes` for a heavy general-model session.
+- Run `./ai-stack comfy` when you switch to image generation, then select the
+  next heavy service explicitly or run `./ai-stack gpu-stop`.
 
 ### Pattern B — Batch image gen
 
-- Start ComfyUI explicitly: `docker compose --profile gen up -d ai-comfyui`.
+- Start ComfyUI explicitly: `./ai-stack comfy`.
 - Use `/v1/images/generations` in a loop. The controller holds ComfyUI's lane.
-- When done: `docker compose stop ai-comfyui` to free VRAM.
+- When done: `./ai-stack gpu-stop` to free VRAM.
 
 ### Pattern C — Voice assistant
 
+- Start the CPU voice pair with `./ai-stack voice`.
 - Add a hotkey or hotword client (Phase 3 step 4, future Windows tray) → mic → `/v1/voice/turn` → speaker.
 - Each turn is ~1–2 s end-to-end on the 5090 (STT ~200 ms, LLM ~500 ms, TTS ~300 ms).
 - Voice cloning is per-recording — mint one token per voice you legitimately have rights to clone.
@@ -441,11 +521,14 @@ These are the **load patterns** that match the GPU controller's design:
 
 | Symptom | First action |
 |---|---|
-| Service `unhealthy` | `make logs SERVICE=<name>` |
-| GPU pinned at 100% with no requests | `make status`, then `docker compose restart` the hog |
-| Chat returns "Model request timed out" | `docker logs ai-ollama \| tail -50` |
-| Image gen 504 | ComfyUI not started: `docker compose --profile gen up -d ai-comfyui` |
-| Detect returns 503 | Florence-2 still loading; wait 60–90s and retry |
+| Service `unhealthy` | `./ai-stack status`, then `./ai-stack compose logs --tail=100 <service>` |
+| GPU pinned at 100% with no requests | `./ai-stack gpu-status`, then `./ai-stack gpu-stop` |
+| Chat returns "Model request timed out" | `./ai-stack compose logs --tail=50 ollama` |
+| Image gen 504 | Start/select ComfyUI with `./ai-stack comfy` |
+| Detect returns 503 | Run `./ai-stack detect`; first model load may take several minutes |
+| Voice endpoint unavailable | Start the canonical CPU pair with `./ai-stack voice` |
+| n8n healthy internally but unavailable locally | Verify the live binding as described in [runbook.md](runbook.md#n8n-is-healthy-internally-but-unavailable-on-localhost) |
+| media-router import or network error | See [media-router troubleshooting](runbook.md#media-router-import-failure-or-missing-network) |
 | Voice clone refuses to start | See [runbook.md](runbook.md#voice-clone-refuses-to-start) |
 | Anything weirder | [docs/runbook.md](runbook.md) has playbooks for the common failures |
 
@@ -453,7 +536,7 @@ These are the **load patterns** that match the GPU controller's design:
 
 ## 9. Where to add new things
 
-Read [CLAUDE.md](../CLAUDE.md) for the conventions. The short version:
+Read [AGENTS.md](../AGENTS.md) for the conventions. The short version:
 
 | You want to add… | Goes under… |
 |---|---|
@@ -467,21 +550,24 @@ Read [CLAUDE.md](../CLAUDE.md) for the conventions. The short version:
 
 ---
 
-## 10. Quick sanity sequence (after first `make up`)
+## 10. Quick sanity sequence (after first `./ai-stack core`)
 
 Run this once to confirm everything from the orchestrator's perspective:
 
 ```bash
-# Health
-make health
+# Canonical config and service state
+./ai-stack config
+./ai-stack status
+./ai-stack gpu-status
 
-# Chat
+# CPU chat through core Ollama
 curl -s http://127.0.0.1:8001/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"local-llm","messages":[{"role":"user","content":"reply with just OK"}]}' \
   | jq '.choices[0].message.content'
 
-# Detect (create a test image first)
+# Detect (on demand; create a test image first)
+./ai-stack detect
 python3 -c "from PIL import Image; Image.new('RGB',(256,256),color='red').save('/tmp/t.jpg')"
 curl -s -F "image=@/tmp/t.jpg" -F "task=caption" http://127.0.0.1:8001/v1/detect | jq '.result'
 
@@ -492,4 +578,6 @@ curl -s http://127.0.0.1:8001/v1/rag/stats | jq .
 curl -s "http://127.0.0.1:8001/v1/memory/events?limit=5" | jq .
 ```
 
-All four should return reasonable output. If yes — you're set.
+The launcher commands must exit successfully, and each API response should be
+valid for its endpoint. Stop any selected heavy workload with
+`./ai-stack gpu-stop` when the check is complete.
