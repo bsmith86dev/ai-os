@@ -55,8 +55,8 @@ model_list:
       max_output_tokens: 2048
 
   # ------------------------------------------------------------------
-  # CODER lane — hermes-vllm is evicted so Ollama gets the full GPU.
-  # Use for models too large to share the GPU with hermes-vllm.
+  # CODER lane — competing heavy services are evicted before coder starts.
+  # local-coder uses the repository's read-only Qwen2.5-Coder-7B checkpoint.
   # ------------------------------------------------------------------
   # Hermes-4-14B (NousResearch, Apache 2.0) — full-GPU tool-calling model.
   # Requires ~28 GB BF16; Ollama must be evicted first by the GPU controller.

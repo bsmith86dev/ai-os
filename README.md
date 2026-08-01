@@ -56,7 +56,7 @@ Start optional services only when you need them:
 | Command | Starts or performs |
 |---|---|
 | `./ai-stack hermes` | Hermes vLLM; stops competing heavy GPU containers first |
-| `./ai-stack coder` | Coder vLLM; stops competing heavy GPU containers first |
+| `./ai-stack coder` | Local Qwen2.5-Coder-7B vLLM; stops competing heavy GPU containers first |
 | `./ai-stack vision` | Vision vLLM; stops competing heavy GPU containers first |
 | `./ai-stack comfy` | ComfyUI; stops competing heavy GPU containers first |
 | `./ai-stack voice` | CPU STT and TTS services |

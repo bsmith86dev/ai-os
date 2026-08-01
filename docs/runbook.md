@@ -133,6 +133,8 @@ Create and start exactly the target you need through its launcher command:
 The selected command stops competing heavy containers first and uses a scoped
 `up --no-deps` for its target. It does not remove containers, volumes, data, or
 model caches. First use may pull an image, build it, or download model weights.
+The coder service instead reuses the read-only
+`models/Qwen2.5-Coder-7B-Instruct` checkpoint already in this repository.
 
 ---
 

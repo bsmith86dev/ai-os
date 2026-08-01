@@ -4,7 +4,8 @@
 
 services:
 
-  # Qwen coder backend — start only when you need heavy coding inference.
+  # Local Qwen2.5-Coder-7B backend — start only for coding inference.
+  # The checkpoint is bind-mounted read-only from models/; no HF download is needed.
   ai-code-vllm:
     image: vllm/vllm-openai:latest
     container_name: ai-code-vllm
@@ -18,12 +19,12 @@ services:
       - HF_HOME=/cache
       - HUGGING_FACE_HUB_TOKEN=${HF_TOKEN:-}
     command: >
-      Qwen/Qwen3-Coder-30B-A3B-Instruct-FP8
+      /models/Qwen2.5-Coder-7B-Instruct
       --host 0.0.0.0
       --port 8000
       --served-model-name local-coder-vllm
       --trust-remote-code
-      --max-model-len ${CODER_MAX_MODEL_LEN:-4096}
+      --max-model-len ${CODER_MAX_MODEL_LEN:-8192}
       --gpu-memory-utilization ${CODER_GPU_UTIL:-0.78}
       --max-num-seqs ${CODER_MAX_NUM_SEQS:-1}
       --max-num-batched-tokens ${CODER_MAX_BATCHED_TOKENS:-1024}
@@ -32,6 +33,7 @@ services:
       - "127.0.0.1:8010:8000"
     volumes:
       - ./hf-cache:/cache
+      - ./models/Qwen2.5-Coder-7B-Instruct:/models/Qwen2.5-Coder-7B-Instruct:ro
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/v1/models', timeout=3); sys.exit(0)"]
       interval: 30s

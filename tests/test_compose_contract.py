@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -101,3 +102,59 @@ def test_no_profile_contains_multiple_heavy_services(compose_config: dict) -> No
     assert not offending_profiles, (
         f"profiles containing multiple heavy services: {offending_profiles}"
     )
+
+
+@pytest.fixture(scope="module")
+def rendered_coder_service() -> dict:
+    command = [
+        "docker",
+        "compose",
+        "--project-name",
+        "ai-os",
+        "--project-directory",
+        str(PROJECT_ROOT),
+        "--env-file",
+        str(PROJECT_ROOT / ".env"),
+    ]
+    for compose_file in COMPOSE_FILES:
+        command.extend(("-f", str(PROJECT_ROOT / compose_file)))
+    command.extend(("--profile", "coder-gpu", "config", "--format", "json"))
+
+    environment = os.environ.copy()
+    environment["CODER_MAX_MODEL_LEN"] = ""
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=environment,
+    )
+    assert result.returncode == 0, "canonical coder Compose config command failed"
+    return json.loads(result.stdout)["services"]["ai-code-vllm"]
+
+
+def test_coder_uses_existing_local_checkpoint_read_only(
+    rendered_coder_service: dict,
+) -> None:
+    model_path = "/models/Qwen2.5-Coder-7B-Instruct"
+    assert rendered_coder_service["command"][0] == model_path
+
+    model_mounts = [
+        volume
+        for volume in rendered_coder_service["volumes"]
+        if volume.get("target") == model_path
+    ]
+    assert len(model_mounts) == 1
+    assert model_mounts[0]["type"] == "bind"
+    assert model_mounts[0]["source"] == (
+        "/home/workbench/ai-os/models/Qwen2.5-Coder-7B-Instruct"
+    )
+    assert model_mounts[0]["read_only"] is True
+
+
+def test_coder_defaults_to_practical_eight_k_context(
+    rendered_coder_service: dict,
+) -> None:
+    coder_command = rendered_coder_service["command"]
+    max_model_len_flag = coder_command.index("--max-model-len")
+    assert coder_command[max_model_len_flag + 1] == "8192"

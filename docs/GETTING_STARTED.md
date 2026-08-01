@@ -414,7 +414,7 @@ Stored at `data/memory/episodic.sqlite` and `data/memory/events.jsonl` — both 
 | `./ai-stack core` | Start core services, excluding nginx and heavy GPU services |
 | `./ai-stack status` | Show existing project containers, including stopped ones |
 | `./ai-stack hermes` | Select the Hermes heavy GPU workload |
-| `./ai-stack coder` | Select the coder heavy GPU workload |
+| `./ai-stack coder` | Select local Qwen2.5-Coder-7B through vLLM (8K context) |
 | `./ai-stack vision` | Select the vision heavy GPU workload |
 | `./ai-stack comfy` | Select the ComfyUI heavy GPU workload |
 | `./ai-stack voice` | Start CPU STT and TTS |
