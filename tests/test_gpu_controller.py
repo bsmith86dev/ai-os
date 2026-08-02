@@ -2,13 +2,17 @@ import subprocess
 import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
 
-sys.path.insert(0, "/home/workbench/ai-os/orchestrator")
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+ORCHESTRATOR_ROOT = REPOSITORY_ROOT / "orchestrator"
+sys.path[:0] = [str(ORCHESTRATOR_ROOT), str(REPOSITORY_ROOT)]
 
 from gpu_controller import GPUTrafficController
+import gpu_controller as gpu_controller_module
 
 
 class RecordingController(GPUTrafficController):
@@ -186,3 +190,76 @@ def test_non_exclusive_lease_acquire_heavy_lane_returns_noop_without_events(lane
 
     assert lease == {"lease_id": "noop", "fencing_token": 0}
     assert controller.events == []
+
+
+def test_lease_status_is_read_only_and_expiry_aware(monkeypatch):
+    controller = RecordingController()
+    controller._leases["lease-1"] = {
+        "lane": "IMAGEGEN",
+        "holder": "worker",
+        "fencing_token": 7,
+        "acquired_at": 90.0,
+        "ttl": 10,
+        "last_heartbeat": 100.0,
+    }
+    monkeypatch.setattr(gpu_controller_module.time, "time", lambda: 105.0)
+
+    assert controller.lease_is_valid("lease-1") is True
+    assert controller.lease_is_valid("lease-1") is True
+    assert controller._leases["lease-1"]["last_heartbeat"] == 100.0
+
+    monkeypatch.setattr(gpu_controller_module.time, "time", lambda: 110.01)
+
+    assert controller.lease_is_valid("lease-1") is False
+    assert "lease-1" in controller._leases
+    assert controller._leases["lease-1"]["last_heartbeat"] == 100.0
+    assert controller.lease_is_valid("missing") is False
+
+
+def test_heartbeat_removes_expired_lease_without_refreshing_it(monkeypatch):
+    controller = RecordingController()
+    controller._leases["expired-lease"] = {
+        "lane": "IMAGEGEN",
+        "holder": "worker",
+        "fencing_token": 8,
+        "acquired_at": 90.0,
+        "ttl": 10,
+        "last_heartbeat": 100.0,
+    }
+    monkeypatch.setattr(gpu_controller_module.time, "time", lambda: 110.01)
+
+    assert controller.lease_is_valid("expired-lease") is False
+    assert controller.lease_heartbeat("expired-lease") is False
+    assert "expired-lease" not in controller._leases
+    assert controller.lease_is_valid("expired-lease") is False
+
+
+def test_internal_lease_status_endpoint_uses_read_only_controller_check(monkeypatch):
+    import main as orchestrator_main
+
+    class StatusController:
+        def __init__(self):
+            self.calls = []
+
+        def lease_is_valid(self, lease_id):
+            self.calls.append(lease_id)
+            return lease_id == "valid-lease"
+
+    controller = StatusController()
+    monkeypatch.setattr(orchestrator_main, "gpu", controller)
+
+    valid = orchestrator_main.status_gpu_lease(
+        orchestrator_main.GPUHeartbeatRequest(lease_id="valid-lease")
+    )
+    missing = orchestrator_main.status_gpu_lease(
+        orchestrator_main.GPUHeartbeatRequest(lease_id="missing")
+    )
+
+    assert valid == {"valid": True}
+    assert missing == {"valid": False}
+    assert controller.calls == ["valid-lease", "missing"]
+    assert any(
+        route.path == "/internal/gpu/lease-status"
+        and "POST" in route.methods
+        for route in orchestrator_main.app.routes
+    )

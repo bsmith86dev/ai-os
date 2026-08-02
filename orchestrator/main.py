@@ -25,7 +25,7 @@ from datetime import datetime
 import requests
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr, model_validator
 
 from agents import AGENTS
 from generate_intent import classify_generate_intent
@@ -43,6 +43,7 @@ from memory import (
 )
 from permissions import PermissionDenied
 from tools import generate_image
+from video_requests import normalize_video_params
 
 LITELLM_BASE = os.getenv("LITELLM_BASE", "http://ai-litellm:4000")
 LITELLM_MASTER_KEY = os.getenv("LITELLM_MASTER_KEY", "")
@@ -70,7 +71,37 @@ class GenerateRequest(BaseModel):
     messages: list | None = None  # for chat
     prompt: str | None = None  # for image/video, or inferred chat
     workflow: str | None = None  # for image (default: sd15_txt2img.json)
-    seed: int | None = None  # for image
+    preset: str | None = None  # for video (default: fast)
+    seed: int | None = None  # for image/video
+
+    _raw_video_params: dict[str, object] | None = PrivateAttr(default=None)
+    _is_video_request: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def preserve_raw_video_params(cls, data, handler):
+        """Bypass field coercion only for requests routed to video."""
+        if not isinstance(data, dict):
+            return handler(data)
+
+        request_type = data.get("type")
+        prompt = data.get("prompt")
+        is_video = request_type == "video"
+        if request_type is None and isinstance(prompt, str):
+            is_video = classify_generate_intent(prompt) == "video"
+        if not is_video:
+            return handler(data)
+
+        sanitized = {
+            "type": request_type,
+            "prompt": prompt if isinstance(prompt, str) else None,
+        }
+        request = handler(sanitized)
+        request._raw_video_params = {
+            key: value for key, value in data.items() if key != "type"
+        }
+        request._is_video_request = True
+        return request
 
 
 class JobsRequest(BaseModel):
@@ -859,11 +890,13 @@ async def unified_generate(req: GenerateRequest):
     prompt is classified locally without starting a model.
     - chat: model, messages (synchronous, returns completion inline)
     - image: prompt, workflow, seed (async, returns job_id and status)
-    - video: prompt, ... (async, stub: returns job_id with error status)
+    - video: prompt, preset, seed (async, returns job_id and status)
     """
     inferred_type = req.type is None
     req_type = req.type
-    if inferred_type:
+    if req._is_video_request:
+        req_type = "video"
+    elif inferred_type:
         if not req.prompt:
             raise HTTPException(400, "type is required unless prompt is set")
         req_type = classify_generate_intent(req.prompt)
@@ -912,18 +945,24 @@ async def unified_generate(req: GenerateRequest):
                 "type": "image",
             }
         except Exception as e:
-            log_event("job_submit_failed", job_id=job.id, error=str(e))
-            raise HTTPException(502, f"job submission failed: {e}")
+            log_event(
+                "job_submit_failed",
+                job_id=job.id,
+                error_type=type(e).__name__,
+            )
+            raise HTTPException(502, "job submission failed") from None
 
     elif req_type == "video":
-        # Async video job (stubbed).
-        if not req.prompt:
-            raise HTTPException(400, "video requires prompt")
+        # Async video job.
+        try:
+            params = normalize_video_params(req._raw_video_params or {})
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         job = Job(
             id=str(uuid.uuid4()),
             type=JobType.VIDEO,
             status=JobStatus.QUEUED,
-            params={"prompt": req.prompt},
+            params=params,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )
@@ -935,8 +974,12 @@ async def unified_generate(req: GenerateRequest):
                 "type": "video",
             }
         except Exception as e:
-            log_event("job_submit_failed", job_id=job.id, error=str(e))
-            raise HTTPException(502, f"job submission failed: {e}")
+            log_event(
+                "job_submit_failed",
+                job_id=job.id,
+                error_type=type(e).__name__,
+            )
+            raise HTTPException(502, "job submission failed") from None
 
     else:
         raise HTTPException(400, f"unknown request type: {req_type}")
@@ -948,11 +991,18 @@ async def enqueue_job(req: JobsRequest):
     if req.type not in ["image", "video"]:
         raise HTTPException(400, f"unknown job type: {req.type}")
 
+    params = req.params
+    if req.type == "video":
+        try:
+            params = normalize_video_params(params)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
     job = Job(
         id=str(uuid.uuid4()),
         type=JobType(req.type),
         status=JobStatus.QUEUED,
-        params=req.params,
+        params=params,
         created_at=datetime.utcnow(),
         updated_at=datetime.utcnow(),
     )
@@ -964,8 +1014,12 @@ async def enqueue_job(req: JobsRequest):
             "type": req.type,
         }
     except Exception as e:
-        log_event("job_submit_failed", job_id=job.id, error=str(e))
-        raise HTTPException(502, f"job submission failed: {e}")
+        log_event(
+            "job_submit_failed",
+            job_id=job.id,
+            error_type=type(e).__name__,
+        )
+        raise HTTPException(502, "job submission failed") from None
 
 
 @app.get("/v1/jobs/{job_id}")
@@ -974,12 +1028,32 @@ async def get_job_status(job_id: str):
     try:
         job = await bus.get(job_id)
     except Exception as e:
-        log_event("job_get_failed", job_id=job_id, error=str(e))
-        raise HTTPException(502, f"failed to fetch job: {e}")
+        log_event("job_get_failed", job_id=job_id, error_type=type(e).__name__)
+        raise HTTPException(502, "failed to fetch job") from None
 
     if job is None:
         raise HTTPException(404, f"job not found: {job_id}")
 
+    return _job_response(job)
+
+
+@app.post("/v1/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str):
+    """Cancel a queued job or request cancellation of a running job."""
+    try:
+        job = await bus.cancel(job_id)
+    except Exception as e:
+        log_event("job_cancel_failed", job_id=job_id, error_type=type(e).__name__)
+        raise HTTPException(502, "failed to cancel job") from None
+
+    if job is None:
+        raise HTTPException(404, f"job not found: {job_id}")
+
+    return _job_response(job)
+
+
+def _job_response(job: Job) -> dict:
+    """Serialize the public job status contract."""
     return {
         "job_id": job.id,
         "type": job.type,
@@ -1025,6 +1099,12 @@ def heartbeat_gpu_lease(req: GPUHeartbeatRequest):
     """
     valid = gpu.lease_heartbeat(req.lease_id)
     return {"valid": valid}
+
+
+@app.post("/internal/gpu/lease-status")
+def status_gpu_lease(req: GPUHeartbeatRequest):
+    """Read lease validity without refreshing its heartbeat or TTL."""
+    return {"valid": gpu.lease_is_valid(req.lease_id)}
 
 
 @app.post("/internal/gpu/release")

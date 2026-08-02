@@ -5,6 +5,7 @@ from datetime import datetime
 
 import nats
 from nats.js.api import RetentionPolicy
+from nats.js.errors import KeyWrongLastSequenceError
 
 from .models import Job, JobStatus, JobType
 
@@ -81,6 +82,44 @@ class JobBus:
         """Update job status in KV."""
         job.updated_at = datetime.utcnow()
         await self.kv.put(job.id, job.model_dump_json().encode())
+
+    async def cancel(self, job_id: str) -> Job | None:
+        """Request cancellation without overwriting a concurrent update."""
+        transitions = {
+            JobStatus.QUEUED.value: JobStatus.CANCELLED.value,
+            JobStatus.RUNNING.value: JobStatus.CANCEL_REQUESTED.value,
+            JobStatus.CANCEL_REQUESTED.value: JobStatus.CANCEL_REQUESTED.value,
+            JobStatus.CANCELLED.value: JobStatus.CANCELLED.value,
+            JobStatus.DONE.value: JobStatus.DONE.value,
+            JobStatus.ERROR.value: JobStatus.ERROR.value,
+        }
+
+        for attempt in range(3):
+            try:
+                entry = await self.kv.get(job_id)
+            except nats.js.errors.NotFoundError:
+                return None
+
+            job = Job.model_validate_json(entry.value.decode())
+            next_status = transitions[job.status]
+            if next_status == job.status:
+                return job
+
+            job.status = next_status
+            job.updated_at = datetime.utcnow()
+            try:
+                await self.kv.update(
+                    job.id,
+                    job.model_dump_json().encode(),
+                    last=entry.revision,
+                )
+            except KeyWrongLastSequenceError:
+                if attempt == 2:
+                    raise
+                continue
+            return job
+
+        raise RuntimeError("unreachable cancellation retry state")
 
     async def close(self):
         """Disconnect from NATS."""

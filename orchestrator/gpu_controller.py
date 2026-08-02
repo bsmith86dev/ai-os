@@ -82,10 +82,23 @@ class GPUTrafficController:
     def lease_heartbeat(self, lease_id: str) -> bool:
         """Refresh a lease's heartbeat. Returns True iff the lease is still valid."""
         with self._lock:
-            if lease_id not in self._leases:
+            lease = self._leases.get(lease_id)
+            if lease is None:
                 return False
-            self._leases[lease_id]["last_heartbeat"] = time.time()
+            now = time.time()
+            if now - lease["last_heartbeat"] > lease["ttl"]:
+                del self._leases[lease_id]
+                return False
+            lease["last_heartbeat"] = now
             return True
+
+    def lease_is_valid(self, lease_id: str) -> bool:
+        """Check lease existence and TTL without refreshing or mutating it."""
+        with self._lock:
+            lease = self._leases.get(lease_id)
+            if lease is None:
+                return False
+            return time.time() - lease["last_heartbeat"] <= lease["ttl"]
 
     def lease_release(self, lease_id: str, fencing_token: int) -> bool:
         """Release a lease if the fencing token matches. Returns True iff released."""
