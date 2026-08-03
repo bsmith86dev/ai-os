@@ -20,7 +20,7 @@ CORE_SERVICES=(
   librechat librechat-mongo ollama ai-litellm ai-orchestrator
   ai-graph-memory ai-causal-engine ai-nats
 )
-GPU_SERVICES=(ai-hermes-vllm ai-code-vllm ai-vision comfyui)
+GPU_SERVICES=(ai-hermes-vllm ai-code-vllm ai-vision comfyui comfyui-local-access)
 LEGACY_GPU_CONTAINERS=(hunyuanvideo ai-tts-clone)
 
 compose() {
@@ -97,7 +97,11 @@ case "${1:-help}" in
   hermes) start_gpu ai-hermes-vllm hermes-gpu http://127.0.0.1:8007/v1/models ai-hermes-vllm 1200 ;;
   coder) start_gpu ai-code-vllm coder-gpu http://127.0.0.1:8010/v1/models ai-code-vllm 1200 ;;
   vision) start_gpu ai-vision vision http://127.0.0.1:8002/v1/models ai-vision 1200 ;;
-  comfy) start_gpu comfyui gen http://127.0.0.1:8188/ ai-comfyui 600 ;;
+  comfy)
+    stop_competing_gpu comfyui
+    compose --profile comfy-access up -d --no-deps comfyui comfyui-local-access
+    wait_url http://127.0.0.1:8188/ ai-comfyui 600
+    ;;
   voice) compose --profile voice up -d --no-deps ai-stt ai-tts ;;
   media) compose --profile media up -d --no-deps media-router ;;
   detect) compose --profile detect up -d --no-deps ai-detect ;;

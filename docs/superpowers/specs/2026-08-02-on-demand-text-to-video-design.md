@@ -241,8 +241,9 @@ A successful job result contains:
   "fps": 16,
   "duration_seconds": 5.0625,
   "files": ["aios_video_<job-id>.mp4"],
-  "host_paths": ["data/comfyui/ComfyUI/verified-video/aios_video_<job-id>.mp4"],
+  "host_paths": ["data/video/verified/aios_video_<job-id>.mp4"],
   "view_urls": ["http://127.0.0.1:8001/v1/jobs/<job-id>/video"],
+  "sha256": "<verified-final-sha256>",
   "provenance": {
     "embedded": true,
     "verified": true,
@@ -372,12 +373,15 @@ root are rejected. The worker writes a job-scoped `.partial.mp4`, verifies its
 watermark and C2PA manifest, then atomically renames it to the canonical
 `aios_video_<job-id>.mp4` filename.
 
-The orchestrator mounts verified finals read-only and serves only
+The orchestrator mounts `data/video/verified` read-only, outside ComfyUI's
+filesystem tree, and serves only
 `GET /v1/jobs/{job_id}/video` on its existing loopback publication. The route
 requires a terminal `done` video job, exact canonical filename, and result
 provenance with both `embedded` and `verified` true. It derives the filesystem
 path from the validated job ID rather than trusting a caller path. Partial,
-raw, missing, noncanonical, or unverified files are never served.
+raw, missing, noncanonical, digest-mismatched, or unverified files are never
+served. Media responses stream from a descriptor opened relative to the trusted
+directory with `O_NOFOLLOW`; the pathname is never reopened after validation.
 
 No implementation or test writes to `models/`, `hf-cache/`, or any unrelated
 data directory. Real model downloads and runtime clips occur only at the

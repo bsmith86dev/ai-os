@@ -13,16 +13,15 @@ services:
       -sd /data
       -l 0.0.0.0:4222
       -m 8222
-    ports:
-      - "127.0.0.1:4222:4222"
-      - "127.0.0.1:8222:8222"
     volumes:
       - ./data/nats:/data
     networks:
-      - ai-network
+      - generation-network
 
   ai-job-worker:
-    build: services/job-worker
+    build:
+      context: .
+      dockerfile: services/job-worker/Dockerfile
     container_name: ai-job-worker
     restart: "no"
     profiles: ["jobs", "gen"]
@@ -30,14 +29,43 @@ services:
       - NATS_URL=nats://ai-nats:4222
       - ORCH_INTERNAL_URL=http://ai-orchestrator:8000
       - COMFY_URL=http://ai-comfyui:8188
-      - COMFY_PUBLIC_URL=${COMFY_PUBLIC_URL:-http://127.0.0.1:8188}
+      - COMFY_PUBLIC_URL=http://127.0.0.1:8001/v1/images
+      - COMFY_OUTPUT_DIR=/raw-video
+      - COMFY_STAGING_SUBFOLDER=video
+      - VERIFIED_VIDEO_DIR=/verified-video
+      - VERIFIED_VIDEO_HOST_PREFIX=data/video/verified
+      - VIDEO_DOWNLOAD_BASE_URL=${VIDEO_DOWNLOAD_BASE_URL:-http://127.0.0.1:8001}
+      - C2PA_PRIVATE_KEY_PATH=/run/secrets/c2pa/private-key.pem
+      - C2PA_CERTIFICATE_PATH=/run/secrets/c2pa/certificate.pem
+      - MEMORY_EVENTS_PATH=/memory/events.jsonl
       - WORKFLOWS_DIR=/workflows
     volumes:
       - ./comfyui/workflows:/workflows:ro
+      - video_raw_staging:/raw-video:ro
+      - ./data/video/verified:/verified-video
+      - ./data/memory:/memory
+      - type: bind
+        source: ./secrets/c2pa/private-key.pem
+        target: /run/secrets/c2pa/private-key.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./secrets/c2pa/certificate.pem
+        target: /run/secrets/c2pa/certificate.pem
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       ai-nats:
         condition: service_started
       ai-orchestrator:
         condition: service_started
     networks:
-      - ai-network
+      - generation-network
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777

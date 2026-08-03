@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import inspect
 import json
 import os
@@ -11,7 +10,7 @@ import time
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 
 import requests
 
@@ -19,10 +18,14 @@ from video_presets import VideoPreset, build_workflow, get_preset
 
 
 COMFY_URL = os.getenv("COMFY_URL", "http://localhost:8188")
-COMFY_PUBLIC_URL = os.getenv("COMFY_PUBLIC_URL", "http://127.0.0.1:8188")
-COMFY_OUTPUT_DIR = Path(os.getenv("COMFY_OUTPUT_DIR", "/outputs"))
+VIDEO_DOWNLOAD_BASE_URL = os.getenv(
+    "VIDEO_DOWNLOAD_BASE_URL", "http://127.0.0.1:8001"
+)
+COMFY_OUTPUT_DIR = Path(os.getenv("COMFY_OUTPUT_DIR", "/raw-video"))
+COMFY_STAGING_SUBFOLDER = os.getenv("COMFY_STAGING_SUBFOLDER", "")
+VERIFIED_VIDEO_DIR = Path(os.getenv("VERIFIED_VIDEO_DIR", "/verified-video"))
 HOST_OUTPUT_PREFIX = os.getenv(
-    "COMFY_HOST_OUTPUT_PREFIX", "data/comfyui/ComfyUI/output"
+    "VERIFIED_VIDEO_HOST_PREFIX", "data/video/verified"
 )
 KNOWN_NONTERMINAL_STATUS_STRINGS = {"pending", "queued", "running"}
 
@@ -124,7 +127,11 @@ def _ensure_output_path(root: Path, subfolder: str, filename: str) -> Path:
     return candidate
 
 
-def _extract_output(record: Any, output_root: Path) -> tuple[dict, Path]:
+def _extract_output(
+    record: Any,
+    output_root: Path,
+    staging_subfolder: str = "",
+) -> tuple[dict, Path]:
     if not isinstance(record, dict):
         raise VideoExecutionError("ComfyUI history is malformed")
     status = record.get("status")
@@ -164,7 +171,12 @@ def _extract_output(record: Any, output_root: Path) -> tuple[dict, Path]:
         raise VideoExecutionError("ComfyUI output must be an MP4")
     if descriptor.get("type") != "output":
         raise VideoExecutionError("ComfyUI MP4 must have output type")
-    path = _ensure_output_path(output_root, descriptor.get("subfolder", ""), filename)
+    reported_subfolder = descriptor.get("subfolder", "")
+    if staging_subfolder:
+        if reported_subfolder != staging_subfolder:
+            raise VideoExecutionError("ComfyUI output is outside video staging")
+        reported_subfolder = ""
+    path = _ensure_output_path(output_root, reported_subfolder, filename)
     return descriptor, path
 
 
@@ -177,7 +189,7 @@ async def _default_postprocessor(**kwargs) -> dict:
         raise VideoProvenanceUnavailable(
             "video provenance postprocessor is unavailable; refusing raw output"
         ) from exc
-    return await asyncio.to_thread(process_video, **kwargs)
+    return await process_video(**kwargs)
 
 
 async def _run_postprocessor(postprocessor: Callable[..., Any], **kwargs) -> dict:
@@ -194,6 +206,8 @@ async def _run_postprocessor(postprocessor: Callable[..., Any], **kwargs) -> dic
     except VideoProvenanceUnavailable:
         raise
     except Exception as exc:
+        if getattr(exc, "is_abort", False):
+            raise
         raise VideoExecutionError("video provenance processing failed") from exc
     if not isinstance(result, dict):
         raise VideoExecutionError("video provenance postprocessor returned malformed data")
@@ -241,9 +255,8 @@ def _final_result(
     preset_name: str,
     preset: VideoPreset,
     seed: int,
-    prompt_id: str,
     processed: dict,
-    output_root: Path,
+    verified_root: Path,
     public_url: str,
     host_output_prefix: str,
 ) -> dict:
@@ -251,7 +264,7 @@ def _final_result(
     if not isinstance(final_path_value, (str, Path)):
         raise VideoExecutionError("video provenance postprocessor returned no final path")
     final_path = Path(final_path_value)
-    resolved_root = output_root.resolve()
+    resolved_root = verified_root.resolve()
     try:
         resolved_final = final_path.resolve(strict=True)
         relative = resolved_final.relative_to(resolved_root)
@@ -285,22 +298,23 @@ def _final_result(
         "manifest_label": "ai-os.local.video",
     }:
         raise VideoExecutionError("video provenance verification was not confirmed")
+    digest = processed.get("sha256")
+    if not isinstance(digest, str) or len(digest) != 64 or any(
+        character not in "0123456789abcdef" for character in digest
+    ):
+        raise VideoExecutionError("video provenance digest was not confirmed")
 
     parsed_public_url = urlsplit(public_url)
     hostname = parsed_public_url.hostname
-    try:
-        is_loopback = bool(hostname) and ipaddress.ip_address(hostname).is_loopback
-    except ValueError:
-        is_loopback = hostname == "localhost"
     if (
         parsed_public_url.scheme not in {"http", "https"}
-        or not is_loopback
+        or hostname not in {"127.0.0.1", "::1", "localhost"}
         or parsed_public_url.username is not None
         or parsed_public_url.password is not None
         or parsed_public_url.query
         or parsed_public_url.fragment
     ):
-        raise VideoExecutionError("video view URL must use localhost")
+        raise VideoExecutionError("video download URL must use localhost")
 
     host_prefix = PurePosixPath(host_output_prefix)
     if (
@@ -312,14 +326,8 @@ def _final_result(
         raise VideoExecutionError("host output prefix must be a safe relative path")
 
     relative_posix = PurePosixPath(*relative.parts)
-    subfolder = "" if relative_posix.parent == PurePosixPath(".") else str(relative_posix.parent)
-    query = urlencode(
-        [
-            ("filename", relative_posix.name),
-            ("subfolder", subfolder),
-            ("type", "output"),
-        ]
-    )
+    if relative_posix.parts != (expected_basename,):
+        raise VideoExecutionError("final video must be directly beneath verified root")
     host_path = str(host_prefix / relative_posix)
     return {
         "preset": preset_name,
@@ -331,10 +339,10 @@ def _final_result(
         "frames": preset.frames,
         "fps": preset.fps,
         "duration_seconds": preset.frames / preset.fps,
-        "prompt_id": prompt_id,
         "files": [relative_posix.name],
         "host_paths": [host_path],
-        "view_urls": [f"{public_url.rstrip('/')}/view?{query}"],
+        "view_urls": [f"{public_url.rstrip('/')}/v1/jobs/{job_id}/video"],
+        "sha256": digest,
         "provenance": provenance,
     }
 
@@ -347,8 +355,10 @@ async def execute_video_job(
     *,
     http_client: Any = requests,
     output_dir: str | Path = COMFY_OUTPUT_DIR,
-    public_url: str = COMFY_PUBLIC_URL,
+    public_url: str = VIDEO_DOWNLOAD_BASE_URL,
     host_output_prefix: str = HOST_OUTPUT_PREFIX,
+    verified_dir: str | Path | None = None,
+    staging_subfolder: str = COMFY_STAGING_SUBFOLDER,
     poll_interval: float = 2.0,
     timeout_seconds: float | None = None,
     lease_lost_event: asyncio.Event | None = None,
@@ -426,7 +436,11 @@ async def execute_video_job(
                     ):
                         await asyncio.sleep(poll_interval)
                         continue
-                _descriptor, source_path = _extract_output(record, output_root)
+                _descriptor, source_path = _extract_output(
+                    record,
+                    output_root,
+                    staging_subfolder,
+                )
                 await _check_abort(
                     kv,
                     job_id,
@@ -434,21 +448,45 @@ async def execute_video_job(
                     interrupt_once,
                     prompt_id,
                 )
-                processed = await _run_postprocessor(
-                    postprocessor or _default_postprocessor,
-                    source_path=source_path,
-                    job_id=job_id,
-                    prompt_id=prompt_id,
-                    prompt=prompt,
-                    preset=preset_name,
-                    model=preset.model,
-                    workflow=preset.workflow,
-                    seed=seed,
-                    width=preset.width,
-                    height=preset.height,
-                    frames=preset.frames,
-                    fps=preset.fps,
+                resolved_verified_dir = Path(
+                    output_dir
+                    if verified_dir is None and postprocessor is not None
+                    else (verified_dir or VERIFIED_VIDEO_DIR)
                 )
+                async def provenance_abort():
+                    if lease_lost_event is not None and lease_lost_event.is_set():
+                        return True
+                    return await _current_status(kv, job_id) in {
+                        "cancel_requested", "cancelled"
+                    }
+                try:
+                    processed = await _run_postprocessor(
+                        postprocessor or _default_postprocessor,
+                        source_path=source_path,
+                        raw_root=output_root,
+                        verified_root=resolved_verified_dir,
+                        job_id=job_id,
+                        prompt_id=prompt_id,
+                        prompt=prompt,
+                        preset=preset_name,
+                        model=preset.model,
+                        workflow=preset.workflow,
+                        seed=seed,
+                        width=preset.width,
+                        height=preset.height,
+                        frames=preset.frames,
+                        fps=preset.fps,
+                        abort=provenance_abort,
+                    )
+                except Exception as exc:
+                    if not getattr(exc, "is_abort", False):
+                        raise
+                    await interrupt_once()
+                    if await _current_status(kv, job_id) in {
+                        "cancel_requested", "cancelled"
+                    }:
+                        raise VideoCancelled(prompt_id=prompt_id) from None
+                    raise VideoExecutionError("GPU lease was lost") from None
                 await _check_abort(
                     kv,
                     job_id,
@@ -461,13 +499,13 @@ async def execute_video_job(
                     preset_name=preset_name,
                     preset=preset,
                     seed=seed,
-                    prompt_id=prompt_id,
                     processed=processed,
-                    output_root=output_root,
+                    verified_root=resolved_verified_dir,
                     public_url=public_url,
                     host_output_prefix=host_output_prefix,
                 )
             await asyncio.sleep(poll_interval)
+        await interrupt_once()
         raise VideoExecutionError(
             "video generation timed out within the preset deadline"
         )

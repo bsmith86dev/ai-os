@@ -103,6 +103,7 @@ def make_postprocessor(output_root, calls):
         final_path.write_bytes(b"signed-final")
         return {
             "path": final_path,
+            "sha256": "0" * 64,
             "provenance": {
                 "embedded": True,
                 "verified": True,
@@ -114,7 +115,11 @@ def make_postprocessor(output_root, calls):
 
 
 def execute_success(tmp_path, *, key="videos"):
-    raw = tmp_path / "raw.mp4"
+    raw_root = tmp_path / "raw"
+    verified_root = tmp_path / "verified"
+    raw_root.mkdir()
+    verified_root.mkdir()
+    raw = raw_root / "raw.mp4"
     raw.write_bytes(b"raw")
     calls = []
     http = FakeHttp(histories=[complete_history(output_descriptor(), key=key)])
@@ -125,11 +130,12 @@ def execute_success(tmp_path, *, key="videos"):
             job_id,
             {"prompt": "waves at dawn", "preset": "fast", "seed": 1234},
             kv,
-            make_postprocessor(tmp_path, calls),
+            make_postprocessor(verified_root, calls),
             http_client=http,
-            output_dir=tmp_path,
-            public_url="http://127.0.0.1:8188",
-            host_output_prefix="data/comfyui/ComfyUI/output",
+            output_dir=raw_root,
+            verified_dir=verified_root,
+            public_url="http://127.0.0.1:8001",
+            host_output_prefix="data/video/verified",
             poll_interval=0,
         )
     )
@@ -151,7 +157,7 @@ def test_executor_submits_the_fixed_graph_and_returns_exact_safe_result(tmp_path
     assert graph["6"]["inputs"]["text"] == "waves at dawn"
     assert graph["3"]["inputs"]["seed"] == 1234
     assert http.submitted[0]["client_id"]
-    assert calls[0]["source_path"] == tmp_path / "raw.mp4"
+    assert calls[0]["source_path"] == tmp_path / "raw" / "raw.mp4"
     assert result == {
         "preset": "fast",
         "workflow": "wan21_t2v_fast_api.json",
@@ -162,14 +168,14 @@ def test_executor_submits_the_fixed_graph_and_returns_exact_safe_result(tmp_path
         "frames": 81,
         "fps": 16,
         "duration_seconds": 5.0625,
-        "prompt_id": "prompt-123",
         "files": [f"aios_video_{job_id}.mp4"],
         "host_paths": [
-            f"data/comfyui/ComfyUI/output/aios_video_{job_id}.mp4"
+            f"data/video/verified/aios_video_{job_id}.mp4"
         ],
         "view_urls": [
-            f"http://127.0.0.1:8188/view?filename=aios_video_{job_id}.mp4&subfolder=&type=output"
+            f"http://127.0.0.1:8001/v1/jobs/{job_id}/video"
         ],
+        "sha256": "0" * 64,
         "provenance": {
             "embedded": True,
             "verified": True,
@@ -254,7 +260,7 @@ def test_executor_rejects_ambiguous_host_metadata_characters(
 
 
 @pytest.mark.skipif(video is None, reason="video executor not implemented")
-def test_view_url_encodes_final_filename_and_subfolder(tmp_path):
+def test_final_video_must_be_directly_beneath_verified_root(tmp_path):
     (tmp_path / "raw.mp4").write_bytes(b"raw")
     final_dir = tmp_path / "signed clips"
     final_dir.mkdir()
@@ -264,6 +270,7 @@ def test_view_url_encodes_final_filename_and_subfolder(tmp_path):
         final_path.write_bytes(b"signed")
         return {
             "path": final_path,
+            "sha256": "0" * 64,
             "provenance": {
                 "embedded": True,
                 "verified": True,
@@ -272,32 +279,30 @@ def test_view_url_encodes_final_filename_and_subfolder(tmp_path):
         }
 
     job_id = str(uuid.uuid4())
-    result = run(
-        video.execute_video_job(
-            job_id,
-            {"prompt": "waves", "preset": "fast", "seed": 1},
-            SequencedKV([{"status": "running"}]),
-            postprocess,
-            http_client=FakeHttp(
-                histories=[complete_history(output_descriptor())]
-            ),
-            output_dir=tmp_path,
-            poll_interval=0,
+    with pytest.raises(video.VideoExecutionError, match="verified root"):
+        run(
+            video.execute_video_job(
+                job_id,
+                {"prompt": "waves", "preset": "fast", "seed": 1},
+                SequencedKV([{"status": "running"}]),
+                postprocess,
+                http_client=FakeHttp(
+                    histories=[complete_history(output_descriptor())]
+                ),
+                output_dir=tmp_path,
+                verified_dir=tmp_path,
+                poll_interval=0,
+            )
         )
-    )
-
-    assert result["view_urls"] == [
-        f"http://127.0.0.1:8188/view?filename=aios_video_{job_id}.mp4&subfolder=signed+clips&type=output"
-    ]
 
 
 @pytest.mark.skipif(video is None, reason="video executor not implemented")
-def test_default_postprocessor_fails_closed_while_task4_is_absent(tmp_path):
+def test_default_postprocessor_fails_closed_when_provenance_tools_fail(tmp_path):
     (tmp_path / "raw.mp4").write_bytes(b"unsigned")
 
     with pytest.raises(
         video.VideoExecutionError,
-        match="provenance postprocessor is unavailable",
+        match="provenance processing failed",
     ):
         run(
             video.execute_video_job(
@@ -322,6 +327,7 @@ def test_unverified_postprocessor_output_is_never_published(tmp_path):
         final.write_bytes(b"unsigned")
         return {
             "path": final,
+            "sha256": "0" * 64,
             "provenance": {
                 "embedded": False,
                 "verified": False,
@@ -354,6 +360,7 @@ def test_postprocessor_must_return_the_job_scoped_canonical_final_name(tmp_path)
         final.write_bytes(b"signed")
         return {
             "path": final,
+            "sha256": "0" * 64,
             "provenance": {
                 "embedded": True,
                 "verified": True,
@@ -391,6 +398,7 @@ def test_final_relative_path_rejects_ambiguous_directory_components(
         final.write_bytes(b"signed")
         return {
             "path": final,
+            "sha256": "0" * 64,
             "provenance": {
                 "embedded": True,
                 "verified": True,
@@ -464,6 +472,7 @@ def test_sync_postprocessor_does_not_block_an_independent_ticker(tmp_path):
         final.write_bytes(b"signed")
         return {
             "path": final,
+            "sha256": "0" * 64,
             "provenance": {
                 "embedded": True,
                 "verified": True,
@@ -512,6 +521,7 @@ def test_lease_loss_after_postprocessing_interrupts_and_publishes_nothing(tmp_pa
         lease_lost.set()
         return {
             "path": final,
+            "sha256": "0" * 64,
             "provenance": {
                 "embedded": True,
                 "verified": True,
@@ -568,7 +578,7 @@ def test_postprocessor_exception_is_sanitized(tmp_path):
 def test_history_compatibility_keys_accept_one_mp4(tmp_path, key):
     result, _http, _calls, _job_id = execute_success(tmp_path, key=key)
 
-    assert result["prompt_id"] == "prompt-123"
+    assert result["files"][0].endswith(".mp4")
 
 
 @pytest.mark.skipif(video is None, reason="video executor not implemented")
@@ -756,7 +766,7 @@ def test_known_nonterminal_history_statuses_continue_polling(tmp_path, status_st
         )
     )
 
-    assert result["prompt_id"] == "prompt-123"
+    assert result["files"][0].endswith(".mp4")
     assert len(calls) == 1
 
 
@@ -1714,9 +1724,9 @@ def test_image_job_retains_result_contract_and_prompt_heartbeat_cleanup(
         "workflow": "sd15_txt2img.json",
         "seed": 17,
         "files": ["still image.png"],
-        "view_urls": [
-            "http://127.0.0.1:8188/view?filename=still image.png&subfolder=renders&type=output"
-        ],
+            "view_urls": [
+                "http://127.0.0.1:8001/v1/images/view?filename=still image.png&subfolder=renders&type=output"
+            ],
     }
     assert http.prompts[0]["prompt"]["2"]["inputs"]["text"] == "a still lake"
     assert http.prompts[0]["prompt"]["5"]["inputs"]["seed"] == 17

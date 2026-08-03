@@ -97,8 +97,14 @@ test_each_gpu_command_starts_only_its_target_without_dependencies() {
 hermes hermes-gpu ai-hermes-vllm
 coder coder-gpu ai-code-vllm
 vision vision ai-vision
-comfy gen comfyui
 EOF
+}
+
+test_comfy_starts_only_comfy_and_local_proxy() {
+  run_launcher "$LAUNCHER" comfy
+  assert_line "$compose_prefix --profile comfy-access up -d --no-deps comfyui comfyui-local-access"
+  assert_not_contains "$compose_prefix --profile gen up -d --no-deps comfyui"
+  assert_contains "curl -fsS --max-time 3 http://127.0.0.1:8188/"
 }
 
 test_profile_commands_start_only_their_service_group() {
@@ -116,7 +122,7 @@ EOF
 
 test_gpu_stop_is_non_destructive() {
   run_launcher "$LAUNCHER" gpu-stop
-  assert_line "$compose_prefix stop ai-hermes-vllm ai-code-vllm ai-vision comfyui"
+  assert_line "$compose_prefix stop ai-hermes-vllm ai-code-vllm ai-vision comfyui comfyui-local-access"
   assert_not_contains ' down'
   assert_not_contains ' rm'
   assert_not_contains ' prune'
@@ -131,6 +137,7 @@ test_compatibility_shim_reaches_launcher() {
 test_config_uses_canonical_project
 test_core_is_limited_to_core_services
 test_each_gpu_command_starts_only_its_target_without_dependencies
+test_comfy_starts_only_comfy_and_local_proxy
 test_profile_commands_start_only_their_service_group
 test_gpu_stop_is_non_destructive
 test_compatibility_shim_reaches_launcher

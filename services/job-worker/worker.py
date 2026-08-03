@@ -26,7 +26,9 @@ logger = logging.getLogger(__name__)
 NATS_URL = os.getenv("NATS_URL", "nats://localhost:4222")
 ORCH_INTERNAL_URL = os.getenv("ORCH_INTERNAL_URL", "http://localhost:8000")
 COMFY_URL = os.getenv("COMFY_URL", "http://localhost:8188")
-COMFY_PUBLIC_URL = os.getenv("COMFY_PUBLIC_URL", "http://127.0.0.1:8188")
+COMFY_PUBLIC_URL = os.getenv(
+    "COMFY_PUBLIC_URL", "http://127.0.0.1:8001/v1/images"
+)
 WORKFLOWS_DIR = Path(os.getenv("WORKFLOWS_DIR", "/workflows"))
 
 WORKFLOW_NODE_MAP = {

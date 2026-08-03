@@ -49,6 +49,10 @@ class GPUTrafficController:
         self._reaper_thread = threading.Thread(target=self._reaper_loop, daemon=True)
         self._reaper_thread.start()
 
+        # Generation-safe idle shutdown (see _schedule_idle_stop_locked).
+        self._generation_token = 0
+        self._idle_timer = None
+
     # ------------------------------------------------------------------
     # Lease API for remote workers (stateless execution containers).
     # ------------------------------------------------------------------
@@ -62,6 +66,14 @@ class GPUTrafficController:
 
         with self._lock:
             self._switch(lane)
+
+            if lane == "IMAGEGEN":
+                # A new generation lease invalidates any pending idle-stop
+                # timer scheduled after the previous one was released.
+                self._generation_token += 1
+                if self._idle_timer is not None:
+                    self._idle_timer.cancel()
+                    self._idle_timer = None
 
             # Allocate a lease.
             lease_id = str(uuid.uuid4())
@@ -88,6 +100,7 @@ class GPUTrafficController:
             now = time.time()
             if now - lease["last_heartbeat"] > lease["ttl"]:
                 del self._leases[lease_id]
+                self._on_lease_removed_locked(lease["lane"])
                 return False
             lease["last_heartbeat"] = now
             return True
@@ -115,6 +128,7 @@ class GPUTrafficController:
                 return False
             del self._leases[lease_id]
             print(f"[GPU] Lease released: {lease_id}", flush=True)
+            self._on_lease_removed_locked(lease["lane"])
             return True
 
     def _reaper_loop(self):
@@ -136,8 +150,56 @@ class GPUTrafficController:
                             f"(held by {lease['holder']})",
                             flush=True,
                         )
+                        self._on_lease_removed_locked(lease["lane"])
             except Exception as e:
                 print(f"[GPU] Reaper error: {e}", flush=True)
+
+    # ------------------------------------------------------------------
+    # Generation-safe idle GPU shutdown — call only while holding
+    # self._lock. A new IMAGEGEN lease bumps _generation_token and
+    # cancels any pending timer (see lease_acquire); once the last
+    # IMAGEGEN lease disappears (explicit release, heartbeat expiry, or
+    # reaper reclamation) a timer is scheduled to stop ComfyUI after
+    # GPU_GEN_IDLE_STOP_SEC seconds. The callback re-checks the token,
+    # lease count, and active lane so a stale timer — one that fired
+    # after a newer generation already started — can never touch GPU
+    # state, even if `cancel()` lost the race with the timer thread.
+    # ------------------------------------------------------------------
+
+    def _count_imagegen_leases(self):
+        return sum(1 for lease in self._leases.values() if lease["lane"] == "IMAGEGEN")
+
+    def _on_lease_removed_locked(self, lane):
+        if lane == "IMAGEGEN" and self._count_imagegen_leases() == 0:
+            self._schedule_idle_stop_locked()
+
+    def _schedule_idle_stop_locked(self):
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        idle_sec = int(os.getenv("GPU_GEN_IDLE_STOP_SEC", "120"))
+        if idle_sec <= 0:
+            return
+        token = self._generation_token
+        timer = self._make_timer(idle_sec, lambda: self._idle_stop_callback(token))
+        self._idle_timer = timer
+        timer.start()
+
+    def _idle_stop_callback(self, token):
+        with self._lock:
+            if token != self._generation_token:
+                return
+            if self._count_imagegen_leases() > 0:
+                return
+            if self.active != "IMAGEGEN":
+                return
+            self._stop("ai-comfyui")
+            self.active = None
+
+    def _make_timer(self, interval, callback):
+        timer = threading.Timer(interval, callback)
+        timer.daemon = True
+        return timer
 
     def _docker(self, args):
         return subprocess.run(
@@ -159,6 +221,21 @@ class GPUTrafficController:
     def _stop(self, container):
         print(f"[GPU] Stopping {container}", flush=True)
         self._docker(["stop", container])
+
+    def _stop_interactive_proxy(self):
+        state = self._docker([
+            "inspect", "--format", "{{.State.Running}}", "ai-comfyui-local-access"
+        ])
+        if state.returncode != 0:
+            if "no such" in state.stderr.lower():
+                return
+            raise RuntimeError("failed to inspect interactive ComfyUI proxy")
+        if state.stdout.strip() != "true":
+            return
+        print("[GPU] Stopping ai-comfyui-local-access", flush=True)
+        result = self._docker(["stop", "ai-comfyui-local-access"])
+        if result.returncode != 0:
+            raise RuntimeError("failed to stop interactive ComfyUI proxy")
 
     def _ping(self, url: str) -> bool:
         """Single liveness check - True iff the endpoint replies HTTP 200."""
@@ -194,6 +271,9 @@ class GPUTrafficController:
             target, url, timeout_env, default_timeout = self.LANE_TARGETS[lane]
         except KeyError as exc:
             raise ValueError(f"unknown lane: {lane}") from exc
+
+        if lane == "IMAGEGEN":
+            self._stop_interactive_proxy()
 
         if self.active == lane and self._ping(url):
             return

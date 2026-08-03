@@ -331,7 +331,8 @@ Create small functions in `video.py` for:
 Use monotonic deadlines. Defaults: fast timeout 1800 seconds, quality timeout
 3600 seconds, poll interval 2 seconds. Check cancellation before submission and
 on every poll. Because the worker processes one job serially, `/interrupt` is
-allowed to stop the current prompt; include the `prompt_id` in logs and results.
+allowed to stop the current prompt; retain the `prompt_id` only for internal
+interrupt handling and sanitized operational logs, never in the public result.
 
 - [x] **Step 3: Refactor the worker lifecycle around `try/finally`**
 
@@ -393,7 +394,7 @@ Do not stage or commit on the user's behalf.
 - Modify: `services/job-worker/video.py`
 - Modify: `tests/test_compose_contract.py`
 
-- [ ] **Step 1: Write failing provenance tests**
+- [x] **Step 1: Write failing provenance tests**
 
 Use fake command runners and temporary directories. Assert:
 
@@ -421,7 +422,7 @@ Run:
 
 Expected: FAIL because the module does not exist.
 
-- [ ] **Step 2: Implement strict post-processing**
+- [x] **Step 2: Implement strict post-processing**
 
 Create `watermark_sign_verify` in `safety/video_provenance.py`. Run
 subprocesses with argument arrays, `check=False`, captured text, explicit
@@ -436,11 +437,12 @@ confirms the manifest, and an atomic rename publishes the canonical final.
 Create `orchestrator/video_files.py` as the only final-file resolver. Add
 `GET /v1/jobs/{job_id}/video` to `orchestrator/main.py`; it reads the current job
 record, requires `type=video`, `status=done`, the exact canonical filename, and
-strict verified provenance, then returns the final via `FileResponse`. Derive
+strict verified provenance and SHA-256, then returns a descriptor-pinned
+`StreamingResponse`. Derive
 the path from a UUID-validated job ID and `VERIFIED_VIDEO_DIR`; never accept a
 path from the request or trust `host_paths` as a filesystem input.
 
-- [ ] **Step 3: Package the worker reproducibly**
+- [x] **Step 3: Package the worker reproducibly**
 
 Change the worker build context to the repository root and keep the Dockerfile
 at `services/job-worker/Dockerfile`, allowing it to copy only the worker modules
@@ -454,14 +456,14 @@ Install FFmpeg in the image. Install c2patool from release tag
 
 The image build must not create a signing identity or download video models.
 
-- [ ] **Step 4: Add narrow mounts and Compose contract tests**
+- [x] **Step 4: Add narrow mounts and Compose contract tests**
 
 Create a persistent named volume `video_raw_staging` over ComfyUI's
 `/comfyui/ComfyUI/output/video` directory. Mount:
 
 - `./comfyui/workflows:/workflows:ro`;
 - `video_raw_staging:/raw-video:ro` in the worker;
-- `./data/comfyui/ComfyUI/verified-video:/verified-video` read-write in the
+- `./data/video/verified:/verified-video` read-write in the
   worker and read-only in the orchestrator;
 - `./data/memory:/memory` read-write;
 - `./secrets/c2pa:/run/secrets/c2pa:ro`.
@@ -480,7 +482,7 @@ and no published port; ComfyUI has no published port and is absent from
 have the correct write/read mount modes; and the local access proxy is
 profile-gated.
 
-- [ ] **Step 5: Verify Task 4**
+- [x] **Step 5: Verify Task 4**
 
 Run:
 
@@ -505,7 +507,7 @@ Expected: PASS. Do not build the image yet.
 - Modify: `compose/runtime.yml`
 - Modify: `.env.example`
 
-- [ ] **Step 1: Write deterministic failing timer tests**
+- [x] **Step 1: Write deterministic failing timer tests**
 
 Inject clock/timer factories or expose a small scheduler boundary. Prove:
 
@@ -525,7 +527,7 @@ Run:
 
 Expected: FAIL because release currently only removes the lease.
 
-- [ ] **Step 2: Implement a generation token and daemon timer**
+- [x] **Step 2: Implement a generation token and daemon timer**
 
 Under the existing controller lock, maintain an integer generation token. Every
 new `IMAGEGEN` lease increments it and cancels/invalidates the prior timer.
@@ -540,7 +542,7 @@ daemon timer. Its callback reacquires the lock and stops ComfyUI only when:
 Use `GPU_GEN_IDLE_STOP_SEC`, default `120`. Apply this shared release helper to
 explicit release and expiry reclamation.
 
-- [ ] **Step 3: Wire the non-secret default and verify**
+- [x] **Step 3: Wire the non-secret default and verify**
 
 Add `GPU_GEN_IDLE_STOP_SEC=${GPU_GEN_IDLE_STOP_SEC:-120}` to the orchestrator
 environment and document it in `.env.example`.

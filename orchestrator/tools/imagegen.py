@@ -36,7 +36,9 @@ COMFY_URL = os.getenv("COMFY_URL", "http://ai-comfyui:8188")
 # What `view_urls` in the response should point at — i.e. the URL a
 # client outside the docker network will actually be able to fetch.
 # `ai-comfyui` only resolves inside the bridge network.
-COMFY_PUBLIC_URL = os.getenv("COMFY_PUBLIC_URL", "http://127.0.0.1:8188")
+COMFY_PUBLIC_URL = os.getenv(
+    "COMFY_PUBLIC_URL", "http://127.0.0.1:8001/v1/images"
+)
 # Where ComfyUI's output/ ends up on the host filesystem. Depends on
 # the user's data/comfyui layout: flat (data/comfyui/output) vs the
 # nested install we ship with (data/comfyui/ComfyUI/output).

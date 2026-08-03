@@ -44,6 +44,8 @@ from memory import (
 from permissions import PermissionDenied
 from tools import generate_image
 from video_requests import normalize_video_params
+from video_files import VideoFileUnavailable, resolve_verified_video
+from image_files import ImageFileUnavailable, open_image_output
 
 LITELLM_BASE = os.getenv("LITELLM_BASE", "http://ai-litellm:4000")
 LITELLM_MASTER_KEY = os.getenv("LITELLM_MASTER_KEY", "")
@@ -53,6 +55,11 @@ RAG_BASE = os.getenv("RAG_BASE", "http://rag-worker:9001")
 DETECT_BASE = os.getenv("DETECT_BASE", "http://ai-detect:8000")
 GRAPH_MEMORY_BASE = os.getenv("GRAPH_MEMORY_BASE", "http://ai-graph-memory:9002")
 CIE_BASE = os.getenv("CIE_BASE", "http://ai-causal-engine:9003")
+VERIFIED_VIDEO_DIR = os.getenv("VERIFIED_VIDEO_DIR", "/verified-video")
+VIDEO_DOWNLOAD_BASE_URL = os.getenv(
+    "VIDEO_DOWNLOAD_BASE_URL", "http://127.0.0.1:8001"
+)
+COMFY_IMAGE_OUTPUT_DIR = os.getenv("COMFY_IMAGE_OUTPUT_DIR", "/comfy-images")
 
 gpu = GPUTrafficController()
 bus = JobBus()
@@ -1050,6 +1057,54 @@ async def cancel_job(job_id: str):
         raise HTTPException(404, f"job not found: {job_id}")
 
     return _job_response(job)
+
+
+@app.get("/v1/jobs/{job_id}/video")
+async def download_job_video(job_id: str):
+    """Serve only a canonical final whose stored job proves verification."""
+    try:
+        job = await bus.get(job_id)
+    except Exception as e:
+        log_event(
+            "job_video_get_failed",
+            job_id=job_id,
+            error_type=type(e).__name__,
+        )
+        raise HTTPException(502, "failed to fetch video") from None
+
+    try:
+        opened = resolve_verified_video(
+            job_id,
+            job,
+            VERIFIED_VIDEO_DIR,
+            download_base_url=VIDEO_DOWNLOAD_BASE_URL,
+        )
+    except VideoFileUnavailable:
+        raise HTTPException(404, "video not found") from None
+    return _stream_opened_media(opened)
+
+
+def _stream_opened_media(opened):
+    def body():
+        try:
+            while chunk := opened.file.read(1024 * 1024):
+                yield chunk
+        finally:
+            opened.close()
+    return StreamingResponse(
+        body(),
+        media_type=opened.media_type,
+        headers={"Content-Disposition": f'inline; filename="{opened.filename}"'},
+    )
+
+
+@app.get("/v1/images/view")
+async def view_generated_image(filename: str, subfolder: str = "", type: str = "output"):
+    try:
+        opened = open_image_output(COMFY_IMAGE_OUTPUT_DIR, filename, subfolder, type)
+    except ImageFileUnavailable:
+        raise HTTPException(404, "image not found") from None
+    return _stream_opened_media(opened)
 
 
 def _job_response(job: Job) -> dict:
