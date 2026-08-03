@@ -14,8 +14,8 @@ RUN apt-get update \
       "https://github.com/contentauth/c2pa-rs/releases/download/c2patool-v${C2PATOOL_VERSION}/${C2PATOOL_ARCHIVE}" \
  && echo "${C2PATOOL_SHA256}  /tmp/${C2PATOOL_ARCHIVE}" | sha256sum --check --strict \
  && tar --extract --gzip --file "/tmp/${C2PATOOL_ARCHIVE}" --directory /tmp \
- && install --mode=0755 /tmp/c2patool /usr/local/bin/c2patool \
- && rm -f "/tmp/${C2PATOOL_ARCHIVE}" /tmp/c2patool
+ && install --mode=0755 /tmp/c2patool/c2patool /usr/local/bin/c2patool \
+ && rm -rf "/tmp/${C2PATOOL_ARCHIVE}" /tmp/c2patool
 
 COPY services/job-worker/requirements.txt ./requirements.txt
 RUN pip install --default-timeout=60 --no-cache-dir --requirement requirements.txt
