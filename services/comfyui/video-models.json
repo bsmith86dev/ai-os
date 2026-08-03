@@ -1,0 +1,65 @@
+{
+  "_comment": "Pinned, checksum-verified video-generation model files. Immutable revisions only — never a floating 'main'. Do not edit values here without updating docs/superpowers/specs/2026-08-02-on-demand-text-to-video-design.md.",
+  "artifacts": [
+    {
+      "id": "shared-text-encoder",
+      "destination": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+      "revision": "06e001fc51048fb03433a6fb25334de7836704a5",
+      "source": "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "bytes": 6735906897,
+      "sha256": "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68",
+      "presets": ["fast", "quality"],
+      "license": "Apache-2.0",
+      "model_card_url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged"
+    },
+    {
+      "id": "fast-diffusion",
+      "destination": "diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors",
+      "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+      "revision": "06e001fc51048fb03433a6fb25334de7836704a5",
+      "source": "split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors",
+      "bytes": 2838303560,
+      "sha256": "be531024cd9018cb5b48c40cfbb6a6191645b1c792eb8bf4f8c1c6e10f924dc5",
+      "presets": ["fast"],
+      "license": "Apache-2.0",
+      "model_card_url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged"
+    },
+    {
+      "id": "fast-vae",
+      "destination": "vae/wan_2.1_vae.safetensors",
+      "repo": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+      "revision": "06e001fc51048fb03433a6fb25334de7836704a5",
+      "source": "split_files/vae/wan_2.1_vae.safetensors",
+      "bytes": 253815318,
+      "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b",
+      "presets": ["fast"],
+      "license": "Apache-2.0",
+      "model_card_url": "https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged"
+    },
+    {
+      "id": "quality-diffusion",
+      "destination": "diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+      "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "revision": "fb1388adc906ab39ffc26ee40e96b22886b56bc4",
+      "source": "split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors",
+      "bytes": 9999658848,
+      "sha256": "456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e",
+      "presets": ["quality"],
+      "license": "Apache-2.0",
+      "model_card_url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged"
+    },
+    {
+      "id": "quality-vae",
+      "destination": "vae/wan2.2_vae.safetensors",
+      "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+      "revision": "fb1388adc906ab39ffc26ee40e96b22886b56bc4",
+      "source": "split_files/vae/wan2.2_vae.safetensors",
+      "bytes": 1409400960,
+      "sha256": "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156",
+      "presets": ["quality"],
+      "license": "Apache-2.0",
+      "model_card_url": "https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged"
+    }
+  ]
+}

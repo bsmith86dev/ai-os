@@ -29,11 +29,14 @@ RUN apt-get update \
  && ln -sf /usr/bin/python3.11 /usr/local/bin/python
 
 # cu128 PyTorch (torch + torchvision + torchaudio) — required for sm_120.
-# Install before ComfyUI's own deps so dependency resolution doesn't pull
-# the PyPI default (CUDA-13) wheel for torchvision / torchaudio.
+# Pinned exact versions: install before ComfyUI's own deps so dependency
+# resolution doesn't pull the PyPI default (CUDA-13) wheel for
+# torchvision / torchaudio, and doesn't silently drift to an untested
+# release. Do not add xformers/flash-attention/SageAttention or another
+# fused extension until an explicit sm_120 compatibility test passes.
 RUN python -m pip install --upgrade pip \
  && pip install --no-cache-dir \
-        torch torchvision torchaudio \
+        torch==2.7.0 torchvision==0.22.0 torchaudio==2.7.0 \
         --index-url https://download.pytorch.org/whl/cu128
 
 # Common ComfyUI Python dependencies (mirrors upstream requirements.txt

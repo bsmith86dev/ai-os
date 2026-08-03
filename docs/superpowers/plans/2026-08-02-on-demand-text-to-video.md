@@ -577,7 +577,7 @@ Do not stage or commit on the user's behalf.
 - Create: `scripts/init-c2pa`
 - Create: `tests/test_video_provisioning.py`
 
-- [ ] **Step 1: Write failing manifest and provisioner tests**
+- [x] **Step 1: Write failing manifest and provisioner tests**
 
 Run the scripts against temporary roots and local fixture URLs. Assert:
 
@@ -603,14 +603,14 @@ Run:
 
 Expected: FAIL because manifest and scripts do not exist.
 
-- [ ] **Step 2: Create the exact pinned manifest**
+- [x] **Step 2: Create the exact pinned manifest**
 
 Copy the approved repository IDs, immutable revisions, source paths, byte
 lengths, and SHA-256 values from the design spec without changing them. Include
 license and upstream model-card URLs as metadata. Do not include tokens or a
 floating `main` revision.
 
-- [ ] **Step 3: Implement safe explicit provisioners**
+- [x] **Step 3: Implement safe explicit provisioners**
 
 `scripts/provision-video-models` accepts `fast`, `quality`, or `all`, defaults
 the root to `data/comfyui/ComfyUI/models`, creates only required model
@@ -623,7 +623,7 @@ and never prints private material. It must not contact a CA or use the user's
 domain. Public validators may report the local identity as untrusted; local
 verification must be cryptographically valid.
 
-- [ ] **Step 4: Verify Task 6 without touching runtime data or secrets**
+- [x] **Step 4: Verify Task 6 without touching runtime data or secrets**
 
 Run only temporary-root tests:
 
@@ -644,7 +644,7 @@ Expected: PASS. Do not invoke either script against its default root yet.
 - Modify: `tests/test_ai_stack.sh`
 - Modify: `tests/test_compose_contract.py`
 
-- [ ] **Step 1: Write failing launcher selection tests**
+- [x] **Step 1: Write failing launcher selection tests**
 
 Extend the fake-command launcher test to prove:
 
@@ -667,7 +667,7 @@ Run:
 
 Expected: FAIL because the commands do not exist.
 
-- [ ] **Step 2: Pin the ComfyUI PyTorch runtime**
+- [x] **Step 2: Pin the ComfyUI PyTorch runtime**
 
 Pin:
 
@@ -679,7 +679,7 @@ Do not add xformers, flash-attention, SageAttention, or another fused extension
 until an explicit sm_120 compatibility test passes. Preserve the existing CUDA
 12.8 base and current ComfyUI source layout.
 
-- [ ] **Step 3: Add the launcher commands**
+- [x] **Step 3: Add the launcher commands**
 
 Implement `video` as a specialized generation command:
 
@@ -695,7 +695,7 @@ explaining that interactive access exposes raw ComfyUI outputs locally and is
 not started by video jobs, while `video-models` downloads roughly 21.24 GB for
 `all` and uses no GPU.
 
-- [ ] **Step 4: Verify Task 7**
+- [x] **Step 4: Verify Task 7**
 
 Run:
 
@@ -721,7 +721,7 @@ Expected: PASS. Do not build or start ComfyUI yet.
 - Modify: `docs/GETTING_STARTED.md`
 - Modify: `docs/runbook.md`
 
-- [ ] **Step 1: Document the exact safe workflow**
+- [x] **Step 1: Document the exact safe workflow**
 
 Document in this order:
 
@@ -749,7 +749,7 @@ cancellation without API keys or private values. Document:
       ./ai-stack gpu-stop
       ./ai-stack compose stop ai-job-worker
 
-- [ ] **Step 2: Run the complete non-destructive suite**
+- [x] **Step 2: Run the complete non-destructive suite**
 
 Run:
 
