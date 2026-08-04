@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import pytest
+
 from content_pipeline import db  # noqa: E402
 
 
@@ -114,3 +116,41 @@ def test_connect_creates_parent_directory(tmp_path):
     db.connect(nested)
 
     assert nested.exists()
+
+
+# --- M9: update_scene column allowlist -------------------------------
+
+def test_update_scene_rejects_unexpected_column(tmp_path):
+    """A bogus/unexpected kwarg must raise ValueError rather than being
+    interpolated into the SQL string as a column name."""
+    conn = db.connect(tmp_path / "pipeline.sqlite")
+    db.create_run(conn, "run-1", "Topic", "tech-ai-news")
+    db.save_scenes(conn, "run-1", [
+        {"index": 0, "narration_text": "Hello", "visual_prompt": "a boat", "media_type": "video"},
+    ])
+
+    with pytest.raises(ValueError):
+        db.update_scene(conn, "run-1", 0, **{"status = 'ready'; DROP TABLE scenes; --": "x"})
+
+
+def test_update_scene_allowlist_covers_every_real_call_site(tmp_path):
+    """Every column name any real call site in this codebase actually
+    passes to update_scene must be in the allowlist — this is a guard
+    against the allowlist itself being an incomplete fix, not just a test
+    of the rejection path."""
+    conn = db.connect(tmp_path / "pipeline.sqlite")
+    db.create_run(conn, "run-1", "Topic", "tech-ai-news")
+    db.save_scenes(conn, "run-1", [
+        {"index": 0, "narration_text": "Hello", "visual_prompt": "a boat", "media_type": "video"},
+    ])
+
+    # Mirrors every update_scene(...) call site in scripts/run-content-pipeline.
+    db.update_scene(conn, "run-1", 0, job_id="job-1", status="submitted")
+    db.update_scene(conn, "run-1", 0, status="error", job_id=None)
+    db.update_scene(conn, "run-1", 0, asset_path="/tmp/a.mp4", status="generated")
+    db.update_scene(conn, "run-1", 0, audio_path="/tmp/a.wav", duration_seconds=4.0, status="voiced")
+    db.update_scene(conn, "run-1", 0, subtitle_path="/tmp/s.json", status="ready")
+
+    scene = db.get_scenes(conn, "run-1")[0]
+    assert scene["status"] == "ready"
+    assert scene["subtitle_path"] == "/tmp/s.json"

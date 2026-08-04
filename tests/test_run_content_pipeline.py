@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -26,6 +27,11 @@ def driver(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, "OUTPUT_DIR", tmp_path / "output")
     monkeypatch.setattr(module, "WORK_DIR_ROOT", tmp_path / "work")
+    monkeypatch.setattr(module, "MEMORY_EVENTS_PATH", tmp_path / "events.jsonl")
+    # NAS archival is opt-in via NAS_HOST; keep it unset by default so the
+    # existing (pre-Item-B) tests exercise the "skipped" path exactly like
+    # any environment without a NAS configured.
+    monkeypatch.setattr(module, "NAS_HOST", "")
     return module
 
 
@@ -414,6 +420,318 @@ def test_resume_after_error_reaches_done(monkeypatch, driver):
 
     assert exit_code == 0
     assert db.get_run(conn, run_id)["status"] == "done"
+
+
+# --- Item A: "done" job with empty host_paths bricks --resume ---------
+
+def test_scene_job_done_with_empty_host_paths_persists_error_and_clears_job_id(monkeypatch, driver):
+    """Sibling to C1: a job that reports status='done' but result.host_paths
+    is empty must be treated as terminal-failed (status='error',
+    job_id=None), not left stuck at 'submitted' pointing at a corpse job
+    forever."""
+    _stub_all_stages(monkeypatch, driver)
+    conn = db.connect()
+    run_id = "existing-run"
+    _seed_generating_run(conn, run_id)
+
+    monkeypatch.setattr(driver.assets, "submit_job", lambda base, media_type, prompt, **kw: "job-EMPTY")
+    monkeypatch.setattr(
+        driver.assets, "poll_job",
+        lambda base, job_id, **kw: {"status": "done", "result": {"host_paths": []}},
+    )
+
+    exit_code = driver.main(["--resume", run_id])
+
+    assert exit_code == 1
+    scene = conn.execute(
+        "SELECT status, job_id FROM scenes WHERE run_id = ? AND scene_index = 0", (run_id,)
+    ).fetchone()
+    assert scene["status"] == "error"
+    assert scene["job_id"] is None
+
+
+def test_resume_after_empty_host_paths_resubmits_new_job_and_reaches_done(monkeypatch, driver):
+    """After the empty-host_paths scene lands at status='error', --resume
+    must submit a brand-new job (not re-poll job-EMPTY) and the run must
+    still be able to reach 'done'."""
+    _stub_all_stages(monkeypatch, driver)
+    conn = db.connect()
+    run_id = "existing-run"
+    _seed_generating_run(conn, run_id)
+
+    monkeypatch.setattr(driver.assets, "submit_job", lambda base, media_type, prompt, **kw: "job-EMPTY")
+    monkeypatch.setattr(
+        driver.assets, "poll_job",
+        lambda base, job_id, **kw: {"status": "done", "result": {"host_paths": []}},
+    )
+    exit_code = driver.main(["--resume", run_id])
+    assert exit_code == 1
+
+    submit_calls = []
+
+    def fresh_submit(base, media_type, prompt, **kw):
+        submit_calls.append((media_type, prompt))
+        return "job-NEW"
+
+    polled_job_ids = []
+
+    def fresh_poll(base, job_id, **kw):
+        polled_job_ids.append(job_id)
+        return {"status": "done", "result": {"host_paths": ["data/comfyui/ComfyUI/output/x.png"]}}
+
+    monkeypatch.setattr(driver.assets, "submit_job", fresh_submit)
+    monkeypatch.setattr(driver.assets, "poll_job", fresh_poll)
+
+    exit_code = driver.main(["--resume", run_id])
+
+    assert exit_code == 0
+    assert len(submit_calls) == 1
+    assert polled_job_ids == ["job-NEW"]
+    assert db.get_run(conn, run_id)["status"] == "done"
+
+
+# --- Item F (M13): --source count cap + combined prompt-size budget ---
+
+def test_more_than_three_sources_is_a_clear_cli_error(driver, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        driver.main([
+            "--topic", "Topic",
+            "--source", "a", "--source", "b", "--source", "c", "--source", "d",
+        ])
+    assert exc_info.value.code == 2
+    assert "at most 3" in capsys.readouterr().err
+
+
+def test_combined_source_budget_over_cap_raises_before_script_stage(monkeypatch, driver, capsys):
+    """A combined-source-text size over the cap must raise a clear
+    ValueError naming the actual total and the cap, and must do so before
+    the script stage's LLM calls are ever attempted (fail_script_chain
+    would fail the test if reached, standing in for a call-count
+    assertion on the stage that makes the actual HTTP/LLM calls)."""
+    def oversized_gather_sources(base, conn, run_id):
+        cleaned = "x" * 70_000
+        for source in db.get_sources(conn, run_id):
+            db.save_source_cleaned_text(conn, run_id, source["source_index"], cleaned)
+        return [cleaned, cleaned]
+
+    def fail_script_chain(*a, **kw):
+        raise AssertionError("must not reach the script/LLM stage once the source budget is exceeded")
+
+    monkeypatch.setattr(driver.research, "gather_sources", oversized_gather_sources)
+    monkeypatch.setattr(driver.script_stages, "run_script_chain", fail_script_chain)
+
+    exit_code = driver.main(["--topic", "Topic", "--source", "a", "--source", "b"])
+
+    assert exit_code == 1
+    stderr = capsys.readouterr().err
+    assert "140000" in stderr
+    assert "120000" in stderr
+
+
+# --- Item 4: source-budget recheck must not brick already-scripted runs
+
+def test_resume_of_already_polished_run_skips_budget_recheck(monkeypatch, driver):
+    """Item 4: once a run's 'polish' script stage is already persisted,
+    --resume takes a code path that returns the persisted script text and
+    never actually uses the fetched source texts again -- so the
+    combined-source-budget check must NOT re-run on that path. If the
+    budget constant were ever tightened after such a run completed, the
+    old (unfixed) behavior would permanently brick an otherwise-resumable,
+    already-successful run. Monkeypatch the budget constant down to
+    something even a tiny source text exceeds, to prove the check is
+    genuinely skipped rather than happening to pass."""
+    _stub_all_stages(monkeypatch, driver)
+    monkeypatch.setattr(driver, "_MAX_TOTAL_SOURCE_CHARS", 1)
+
+    conn = db.connect()
+    run_id = "existing-run"
+    db.create_run(conn, run_id, "Topic", "tech-ai-news")
+    db.add_source(conn, run_id, 0, "https://example.com/a")
+    # Far larger than the 1-character budget monkeypatched above -- if the
+    # check ran on this path, it would raise.
+    db.save_source_cleaned_text(conn, run_id, 0, "already cleaned, way over budget")
+    db.save_script_stage(conn, run_id, "polish", "already polished")
+    db.update_run_status(conn, run_id, "storyboarding")
+
+    def fail(*a, **kw):
+        raise AssertionError("should not re-run a completed stage")
+
+    monkeypatch.setattr(driver.research, "gather_sources", fail)
+    monkeypatch.setattr(driver.script_stages, "run_script_chain", fail)
+
+    exit_code = driver.main(["--resume", run_id])
+
+    assert exit_code == 0
+    assert db.get_run(conn, run_id)["status"] == "done"
+
+
+def test_resume_pre_polish_still_enforces_budget_check(monkeypatch, driver, capsys):
+    """Companion to the skip test above: a --resume of a run that has
+    sources cleaned but has NOT yet reached the polish stage (status still
+    'scripting') is exactly the path where the script stage is about to
+    actually execute using source_texts, so the budget check must still
+    fire there -- this is the coverage the fix must not weaken."""
+    _stub_all_stages(monkeypatch, driver)
+    monkeypatch.setattr(driver, "_MAX_TOTAL_SOURCE_CHARS", 1)
+
+    conn = db.connect()
+    run_id = "existing-run"
+    db.create_run(conn, run_id, "Topic", "tech-ai-news")
+    db.add_source(conn, run_id, 0, "https://example.com/a")
+    db.save_source_cleaned_text(conn, run_id, 0, "already cleaned, way over budget")
+    db.update_run_status(conn, run_id, "scripting")
+
+    def fail(*a, **kw):
+        raise AssertionError("must not reach the script/LLM stage once the source budget is exceeded")
+
+    monkeypatch.setattr(driver.script_stages, "run_script_chain", fail)
+
+    exit_code = driver.main(["--resume", run_id])
+
+    assert exit_code == 1
+    assert db.get_run(conn, run_id)["status"] == "error"
+
+
+# --- Item B: NAS archival of finished run work directories -------------
+
+def test_nas_archival_skipped_when_nas_host_unset(monkeypatch, driver):
+    _stub_all_stages(monkeypatch, driver)
+    # driver fixture already sets NAS_HOST = "" by default; assert
+    # archive_work_dir is never even called (not attempted-and-silently-
+    # failed) and the local work dir survives.
+    calls = []
+    monkeypatch.setattr(driver.archive, "archive_work_dir", lambda *a, **kw: calls.append((a, kw)) or True)
+
+    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
+
+    assert exit_code == 0
+    assert calls == []
+    conn = db.connect()
+    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
+    assert (driver.WORK_DIR_ROOT / run_id).exists()
+
+
+def test_nas_archival_success_removes_local_work_dir(monkeypatch, driver):
+    _stub_all_stages(monkeypatch, driver)
+    monkeypatch.setattr(driver, "NAS_HOST", "10.0.20.5")
+    monkeypatch.setattr(driver, "NAS_SSH_USER", "root")
+    monkeypatch.setattr(driver, "NAS_ARCHIVE_PATH", "/mnt/archive/techinb")
+    monkeypatch.setattr(driver.archive, "archive_work_dir", lambda *a, **kw: True)
+
+    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
+
+    assert exit_code == 0
+    conn = db.connect()
+    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
+    assert not (driver.WORK_DIR_ROOT / run_id).exists()
+
+
+def test_nas_archival_failure_keeps_local_work_dir_and_run_still_succeeds(monkeypatch, driver, capsys):
+    _stub_all_stages(monkeypatch, driver)
+    monkeypatch.setattr(driver, "NAS_HOST", "10.0.20.5")
+    monkeypatch.setattr(driver, "NAS_SSH_USER", "root")
+    monkeypatch.setattr(driver, "NAS_ARCHIVE_PATH", "/mnt/archive/techinb")
+    monkeypatch.setattr(driver.archive, "archive_work_dir", lambda *a, **kw: False)
+
+    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
+
+    assert exit_code == 0
+    conn = db.connect()
+    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
+    assert db.get_run(conn, run_id)["status"] == "done"
+    assert (driver.WORK_DIR_ROOT / run_id).exists()
+    assert "NAS archival failed" in capsys.readouterr().err
+
+
+def test_nas_archival_missing_rsync_binary_run_still_succeeds(monkeypatch, driver, capsys):
+    """Item 1: a missing rsync binary must not crash an otherwise fully
+    successful run. archive_work_dir's own subprocess.run raising
+    FileNotFoundError (exactly what a real missing-executable
+    subprocess.run call does) must be caught inside archive_work_dir
+    itself and reported as a plain archival failure -- exit 0, status
+    still 'done', local work_dir preserved, warning printed."""
+    _stub_all_stages(monkeypatch, driver)
+    monkeypatch.setattr(driver, "NAS_HOST", "10.0.20.5")
+    monkeypatch.setattr(driver, "NAS_SSH_USER", "root")
+    monkeypatch.setattr(driver, "NAS_ARCHIVE_PATH", "/mnt/archive/techinb")
+
+    def fake_run(cmd, capture_output, text, timeout):
+        raise FileNotFoundError("[Errno 2] No such file or directory: 'rsync'")
+
+    monkeypatch.setattr(driver.archive.subprocess, "run", fake_run)
+
+    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
+
+    assert exit_code == 0
+    conn = db.connect()
+    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
+    assert db.get_run(conn, run_id)["status"] == "done"
+    assert (driver.WORK_DIR_ROOT / run_id).exists()
+    assert "NAS archival failed" in capsys.readouterr().err
+
+
+def test_nas_archival_rmtree_failure_after_success_still_exit_zero(monkeypatch, driver, capsys):
+    """Item 1: if the archive itself succeeds but the subsequent
+    shutil.rmtree cleanup fails (e.g. a permissions error), the run must
+    still be considered successful -- exit 0, status 'done' -- and because
+    the rmtree failed, the local work_dir correctly remains on disk (that
+    is the expected outcome here, not a bug: nothing was actually
+    deleted)."""
+    _stub_all_stages(monkeypatch, driver)
+    monkeypatch.setattr(driver, "NAS_HOST", "10.0.20.5")
+    monkeypatch.setattr(driver, "NAS_SSH_USER", "root")
+    monkeypatch.setattr(driver, "NAS_ARCHIVE_PATH", "/mnt/archive/techinb")
+    monkeypatch.setattr(driver.archive, "archive_work_dir", lambda *a, **kw: True)
+
+    def fake_rmtree(path):
+        raise PermissionError("[Errno 13] Permission denied")
+
+    monkeypatch.setattr(driver.shutil, "rmtree", fake_rmtree)
+
+    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
+
+    assert exit_code == 0
+    conn = db.connect()
+    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
+    assert db.get_run(conn, run_id)["status"] == "done"
+    assert (driver.WORK_DIR_ROOT / run_id).exists()
+    assert "NAS archival failed" in capsys.readouterr().err
+
+
+# --- Item C (M7): events.jsonl summary-event hook ----------------------
+
+def test_completed_run_appends_one_summary_event_to_events_jsonl(monkeypatch, driver, tmp_path):
+    _stub_all_stages(monkeypatch, driver)
+
+    exit_code = driver.main(["--topic", "Pi-hole 6 Released", "--source", "https://example.com/a"])
+
+    assert exit_code == 0
+    events_path = driver.MEMORY_EVENTS_PATH
+    assert events_path.exists()
+    lines = events_path.read_text().strip("\n").splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert record["event"] == "content_pipeline_run_completed"
+    assert record["topic"] == "Pi-hole 6 Released"
+    assert record["niche"] == "tech-ai-news"
+    assert record["scene_count"] == 1
+    assert "ts" in record and "run_id" in record and "output_path" in record
+
+
+def test_resume_of_already_done_run_does_not_append_a_second_event(monkeypatch, driver):
+    """The event hook fires once, when the run actually finishes — not on
+    every subsequent --resume of an already-'done' run."""
+    _stub_all_stages(monkeypatch, driver)
+    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
+    assert exit_code == 0
+    conn = db.connect()
+    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
+
+    exit_code = driver.main(["--resume", run_id])
+
+    assert exit_code == 0
+    lines = driver.MEMORY_EVENTS_PATH.read_text().strip("\n").splitlines()
+    assert len(lines) == 1
 
 
 def test_resume_scene_left_at_submitted_only_polls(monkeypatch, driver):

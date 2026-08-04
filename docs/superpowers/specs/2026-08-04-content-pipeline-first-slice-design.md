@@ -76,15 +76,29 @@ scratch.
 
 ## Components
 
+**Note:** the table below reflects the actual shipped file layout, not the
+original draft layout. Everything except the four agents that are
+genuinely invoked over HTTP (`/v1/agents/{name}/run`) was deliberately
+relocated under `scripts/content_pipeline/` rather than
+`orchestrator/tools/` — this is intentional seam preservation, not a
+deviation: the Future-migration section below already requires the driver
+to never import orchestrator internals, which the original
+`orchestrator/tools/*` layout would have contradicted the moment the
+driver imported them directly instead of calling them over HTTP.
+
 | File | Role |
 | --- | --- |
-| `orchestrator/tools/content_research.py` | Fetches/cleans each source (URL or pasted text), writes it to a temp file, and calls the existing `/v1/rag/ingest` so it becomes permanent, searchable knowledge. Returns the cleaned text directly to the caller too (see Research stage note). |
-| `orchestrator/agents/script_writer.py` | The 3-stage chain (outline → expand → polish). Each stage is a single LiteLLM call; the fetched source text is passed directly as context on the outline and expand calls. |
-| `orchestrator/agents/storyboard.py` | Takes the polished script, returns a JSON scene list matching the **Scene contract** below. Marks scenes as `image` (title/quote cards, cheap) or `video` (everything else, per your choice to keep this long-form video-centric). |
-| `orchestrator/tools/asset_generation.py` | Per scene: `POST /v1/generate` (`type: image` or `type: video`, `preset: fast` for video), poll `GET /v1/jobs/{id}` to terminal, record the asset path. No new GPU-facing code — pure reuse of what already exists. |
-| `orchestrator/tools/narration.py` | Per scene: `POST {TTS_BASE}/v1/audio/speech` with the scene's narration text, save the WAV, `ffprobe` it for exact duration. |
-| `orchestrator/tools/subtitles.py` | Per scene: `POST {STT_BASE}/v1/audio/transcriptions` with `response_format=verbose_json` (new — see `services/stt/app.py` row below) against the narration WAV, accumulate into one run-level SRT with correct absolute offsets. |
-| `orchestrator/tools/video_assembly.py` | ffmpeg: stretch/loop each scene's visual to its real narration duration, concat, mux narration, burn subtitles, write final `.mp4` under a new `data/content/output/` directory. |
+| `scripts/content_pipeline/research.py` | Fetches/cleans each source (URL or pasted text) and calls the existing `/v1/rag/ingest` so it becomes permanent, searchable knowledge. Returns the cleaned text directly to the caller too (see Research stage note). |
+| `orchestrator/agents/script_outline.py`, `orchestrator/agents/script_expand.py`, `orchestrator/agents/script_polish.py` | The 3-stage chain (outline → expand → polish), one agent module per stage rather than a single combined `script_writer.py`. Each is a single LiteLLM call; the fetched source text is passed directly as context on the outline and expand calls. Invoked over HTTP via `/v1/agents/{name}/run` (`script-outline`/`script-expand`/`script-polish`), so they genuinely live under `orchestrator/agents/`. |
+| `scripts/content_pipeline/script_stages.py` | Driver-side counterpart to the three script-stage agents above: sequences the three HTTP calls in order and persists each stage's output. |
+| `scripts/content_pipeline/storyboard.py` | Driver-side counterpart to the storyboard agent below: calls it over HTTP and parses/validates the returned scene-list JSON against the **Scene contract** before persisting it — distinct responsibility from the LLM agent itself. |
+| `orchestrator/agents/storyboard.py` | Takes the polished script, returns a JSON scene list matching the **Scene contract** below. Marks scenes as `image` (title/quote cards, cheap) or `video` (everything else, per your choice to keep this long-form video-centric). Also invoked over HTTP via `/v1/agents/{name}/run`. |
+| `scripts/content_pipeline/assets.py` | Per scene: `POST /v1/generate` (`type: image` or `type: video`, `preset: fast` for video), poll `GET /v1/jobs/{id}` to terminal, record the asset path. No new GPU-facing code — pure reuse of what already exists. |
+| `scripts/content_pipeline/narration.py` | Per scene: `POST {TTS_BASE}/v1/audio/speech` with the scene's narration text, save the WAV, note its exact duration. |
+| `scripts/content_pipeline/subtitles.py` | Per scene: `POST {STT_BASE}/v1/audio/transcriptions` with `response_format=verbose_json` (see `services/stt/app.py` row below) against the narration WAV, accumulate into one run-level SRT with correct absolute offsets. |
+| `scripts/content_pipeline/assembly.py` | ffmpeg: stretch/loop each scene's visual to its real narration duration, concat, mux narration, burn subtitles, write final `.mp4` under a new `data/content/output/` directory. |
+| `scripts/content_pipeline/archive.py` | Post-success only: rsyncs a finished run's work directory to an optionally-configured NAS over SSH and reports success/failure (transfer only — never deletes; see the NAS archival note under Data model below). |
+| `scripts/content_pipeline/db.py` | The SQLite state store: schema/connection setup plus one read/write function per table below, used by every stage module and the driver to persist and resume progress. |
 | `scripts/run-content-pipeline` | CLI driver. Runs the stages in order, reads/writes the SQLite state below, prints progress, and is safe to re-run against an in-progress run (resumes from the last completed stage/scene). |
 | `services/stt/app.py` (modify) | Verified during design review: the existing `/v1/audio/transcriptions` only returns `{"text": ...}` — it discards the per-segment `start`/`end` timestamps `faster-whisper` already computes. Add a `response_format=verbose_json` branch returning `{"text": ..., "segments": [{"start": ..., "end": ..., "text": ...}]}`. Additive only — existing `json`/`text` formats are unchanged, so nothing else that calls this endpoint (e.g. `/v1/voice/turn`) is affected. |
 
@@ -176,9 +190,16 @@ scenes (
   audio_path TEXT,
   subtitle_path TEXT,
   duration_seconds REAL,
-  status TEXT NOT NULL,              -- pending|generating|generated|voiced|
-                                      -- transcribed|ready|error
-                                      -- ("ready" = ready for assembly; kept
+  status TEXT NOT NULL,              -- pending|submitted|generated|voiced|
+                                      -- ready|error
+                                      -- (as actually implemented: "submitted"
+                                      -- replaces the "generating" name used
+                                      -- earlier in this doc, "transcribed" was
+                                      -- never a distinct state — subtitle
+                                      -- transcription lands straight on
+                                      -- "ready" — and "error" is now reachable
+                                      -- via the terminal-job-failure fix.
+                                      -- "ready" = ready for assembly; kept
                                       -- distinct from runs.status's "done"
                                       -- to avoid confusing scene- and
                                       -- run-level terminal states)
@@ -201,6 +222,24 @@ A completed run also appends one summary event to the existing
 `data/memory/events.jsonl` (matching the existing provenance-event pattern)
 — the hook for the later "what worked before" learning loop, even though
 that loop isn't built yet.
+
+### NAS archival (added in the second fix pass)
+
+A run's per-run work directory (`data/content/work/<run_id>/` — scene
+renders, narration WAVs, subtitle JSON, everything `assemble_video` reads)
+is not deleted automatically; left alone it grows unbounded across runs.
+Once a run finishes successfully (`final_output` already saved), the
+driver optionally archives that directory to a NAS over SSH/rsync and
+removes the local copy. This is opt-in via env vars — `NAS_HOST`,
+`NAS_SSH_USER`, `NAS_ARCHIVE_PATH`, and the optional
+`NAS_SSH_IDENTITY_FILE` — following the same local-first pattern as
+`OPENAI_API_KEY`/`ANTHROPIC_API_KEY`: if `NAS_HOST` is unset, archival is
+skipped entirely (no error) and the work dir stays on local disk, exactly
+as before this feature existed. Archival always runs after the run is
+already considered successful, so a failed archive attempt is a soft
+warning (local copy kept, retry command printed) — it can never turn a
+successful run into a failed one. Auth is key-based SSH via the operator's
+existing `~/.ssh` config; no password support.
 
 ## Error handling
 

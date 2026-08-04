@@ -69,6 +69,26 @@ def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
+# Every scenes column that update_scene is allowed to write, per the
+# authoritative column list in _SCHEMA above. run_id/scene_index are
+# deliberately excluded — they're the function's positional WHERE-clause
+# parameters, never update targets. Column *names* here are trusted
+# Python identifiers from call-site source; values are always
+# parameterized below, so this only guards against a column name that
+# didn't come from a literal kwarg in this codebase.
+_ALLOWED_SCENE_UPDATE_COLUMNS = {
+    "narration_text",
+    "visual_prompt",
+    "media_type",
+    "job_id",
+    "asset_path",
+    "audio_path",
+    "subtitle_path",
+    "duration_seconds",
+    "status",
+}
+
+
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     # Reads CONTENT_PIPELINE_DB fresh on every call (not a module-level
     # constant) so it responds correctly to monkeypatch.setenv() even
@@ -179,6 +199,12 @@ def get_scenes(conn: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
 def update_scene(conn: sqlite3.Connection, run_id: str, scene_index: int, **fields: Any) -> None:
     if not fields:
         return
+    bad_columns = set(fields) - _ALLOWED_SCENE_UPDATE_COLUMNS
+    if bad_columns:
+        raise ValueError(
+            f"update_scene got unexpected column(s) {sorted(bad_columns)!r}; "
+            f"allowed columns are {sorted(_ALLOWED_SCENE_UPDATE_COLUMNS)!r}"
+        )
     columns = ", ".join(f"{key} = ?" for key in fields)
     values = list(fields.values()) + [run_id, scene_index]
     conn.execute(

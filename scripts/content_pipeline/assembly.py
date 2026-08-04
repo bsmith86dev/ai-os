@@ -73,10 +73,66 @@ def mux_audio(video_path, audio_path, output_path) -> None:
     ])
 
 
+def _escape_subtitles_path(path) -> str:
+    """Escape a path for use as the `subtitles=` filter's filename value.
+
+    An ffmpeg `-vf` value passes through TWO separate tokenizer layers --
+    the filtergraph parser, then the individual filter's own option-value
+    parser -- each of which consumes one level of backslash escaping. A
+    single level of escaping (e.g. just `\\:` for a colon) gets fully
+    consumed by the first layer, so the special character reaches the
+    second layer unescaped and still breaks the parse. This is why an
+    earlier version of this function (single-level `\\:` and a bare
+    quote-wrap for `'`) looked plausible but actually failed identically
+    to no escaping at all when run through the real ffmpeg binary.
+
+    This version was verified against the real ffmpeg 4.4.2 binary (not
+    just asserted against a hand-picked expected string) for paths
+    containing: a colon, an equals sign, an apostrophe, all combinations
+    of those, a comma, a semicolon, square brackets, and a literal
+    backslash -- see `.superpowers/sdd/followup-fix-report-2.md` and the
+    round-2 re-review for the literal commands and exit codes.
+
+    The backslash count each character needs follows directly from which
+    of the two tokenizer layers treats it as special:
+    - `:` and `=` are special ONLY to the inner option-value parser (the
+      `subtitles` filter's own `key=value` syntax) -- they need exactly
+      two backslashes once both layers are accounted for: escape once
+      below, then double every backslash for the second layer.
+    - `,` `;` `[` `]` are special ONLY to the outer filtergraph parser --
+      they need exactly one backslash, added after the doubling step so
+      it isn't itself doubled.
+    - `'` and `\\` itself are special to BOTH layers (a bare `'` is also
+      the filtergraph's own quoting character) -- `\\` ends up doubled
+      twice (four backslashes total, from the two `.replace("\\", ...)`
+      calls below); `'` gets the same doubling plus one further backslash
+      from the dedicated pass at the end of this function.
+    """
+    # Level 1: filter option-value escaping (subtitles/libass's own parser).
+    escaped = (
+        str(path)
+        .replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("=", "\\=")
+        .replace("'", "\\'")
+    )
+    # Level 2: filtergraph escaping on top of level 1 -- re-doubling every
+    # backslash is what makes level 1's `:`/`'` escapes survive as
+    # doubled-backslash sequences once the outer parser also unescapes.
+    escaped = escaped.replace("\\", "\\\\")
+    for reserved in (",", ";", "[", "]"):
+        escaped = escaped.replace(reserved, "\\" + reserved)
+    # `'` alone needs a third backslash beyond the doubling every other
+    # escaped character gets (see docstring above).
+    escaped = escaped.replace("\\\\'", "\\\\\\'")
+    return escaped
+
+
 def burn_subtitles(video_path, srt_path, output_path) -> None:
+    escaped = _escape_subtitles_path(srt_path)
     _run([
         "ffmpeg", "-y", "-i", str(video_path),
-        "-vf", f"subtitles={srt_path}",
+        "-vf", f"subtitles={escaped}",
         "-c:a", "copy", str(output_path),
     ])
 

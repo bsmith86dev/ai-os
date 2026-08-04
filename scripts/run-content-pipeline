@@ -14,8 +14,10 @@ for why (the seam for a later services/content-pipeline/ extraction).
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
+import shutil
 import sys
 import time
 import traceback
@@ -25,13 +27,32 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from content_pipeline import assembly, assets, db, narration, research, script_stages, storyboard, subtitles  # noqa: E402
+from content_pipeline import archive, assembly, assets, db, narration, research, script_stages, storyboard, subtitles  # noqa: E402
 
 ORCHESTRATOR_BASE = os.getenv("ORCHESTRATOR_BASE_URL", "http://127.0.0.1:8001")
 TTS_BASE = os.getenv("CONTENT_PIPELINE_TTS_BASE", "http://127.0.0.1:8004")
 STT_BASE = os.getenv("CONTENT_PIPELINE_STT_BASE", "http://127.0.0.1:8003")
 OUTPUT_DIR = REPO_ROOT / "data" / "content" / "output"
 WORK_DIR_ROOT = REPO_ROOT / "data" / "content" / "work"
+
+# NAS archival (optional, opt-in via NAS_HOST — same local-first pattern as
+# OPENAI_API_KEY/ANTHROPIC_API_KEY per CLAUDE.md: never required for the
+# pipeline to run). Empty/unset defaults so CI and dev machines without a
+# NAS keep working exactly as before.
+NAS_HOST = os.getenv("NAS_HOST", "")
+NAS_SSH_USER = os.getenv("NAS_SSH_USER", "")
+NAS_ARCHIVE_PATH = os.getenv("NAS_ARCHIVE_PATH", "")
+NAS_SSH_IDENTITY_FILE = os.getenv("NAS_SSH_IDENTITY_FILE", "")
+
+MEMORY_EVENTS_PATH = Path(os.getenv("MEMORY_EVENTS_PATH", str(REPO_ROOT / "data" / "memory" / "events.jsonl")))
+
+_MAX_SOURCES = 3
+# Generous enough for 3 sources under research._MAX_CHARS's 50,000-per-
+# source cap to mostly fit, but catches genuinely oversized combinations
+# before they're injected into the outline/expand LLM prompts and overflow
+# a local model's context window (surfacing as an opaque `502 agent run
+# failed` instead of a clear, actionable error here).
+_MAX_TOTAL_SOURCE_CHARS = 120_000
 
 
 def _parse_args(argv):
@@ -46,7 +67,18 @@ def _parse_args(argv):
     args = parser.parse_args(argv)
     if not args.resume and not args.topic:
         parser.error("--topic is required unless --resume is given")
+    if len(args.source) > _MAX_SOURCES:
+        parser.error(f"at most {_MAX_SOURCES} --source values are supported (got {len(args.source)})")
     return args
+
+
+def _check_source_budget(source_texts) -> None:
+    total = sum(len(t) for t in source_texts)
+    if total > _MAX_TOTAL_SOURCE_CHARS:
+        raise ValueError(
+            f"combined source text is {total} characters, exceeding the "
+            f"{_MAX_TOTAL_SOURCE_CHARS}-character budget for prompt grounding"
+        )
 
 
 def _resume_point(conn, run_id):
@@ -85,9 +117,27 @@ def _start_or_load_run(conn, args):
 def _run_research_stage(conn, run_id):
     run = db.get_run(conn, run_id)
     if run["status"] != "researching":
-        return [s["cleaned_text"] for s in db.get_sources(conn, run_id)]
+        source_texts = [s["cleaned_text"] for s in db.get_sources(conn, run_id)]
+        if run["status"] == "scripting":
+            # The script stage is about to actually execute using
+            # source_texts (see _run_script_stage's matching
+            # `run["status"] != "scripting"` skip-check) -- check the
+            # budget here, same as always. Any other status
+            # (storyboarding/generating/assembling/done) means the
+            # "polish" script stage is already persisted, so
+            # _run_script_stage will just return that persisted text and
+            # never touch source_texts at all -- re-running the budget
+            # check on that path can't protect anything and would only
+            # permanently brick an already-successful, already-resumable
+            # run if the budget constant is ever tightened later (Item 4).
+            _check_source_budget(source_texts)
+        return source_texts
     print(f"run {run_id} — researching...")
     source_texts = research.gather_sources(ORCHESTRATOR_BASE, conn, run_id)
+    # Checked here, after fetch/ingest (we need the real cleaned text to
+    # know its size) but strictly before the script stage's LLM calls —
+    # this is the "well before any LLM call is attempted" budget gate.
+    _check_source_budget(source_texts)
     db.update_run_status(conn, run_id, "scripting")
     return source_texts
 
@@ -143,6 +193,15 @@ def _generate_one_scene(conn, run_id, scene, work_dir) -> None:
             )
         host_paths = (job.get("result") or {}).get("host_paths") or []
         if not host_paths:
+            # A "done" job with an empty host_paths list is just as
+            # terminal-and-dead as a job that reports an error status
+            # (see Item A / the sibling to C1): if we leave the scene at
+            # "submitted" pointing at this job, --resume polls the same
+            # corpse forever. Persist status="error", job_id=None so the
+            # "pending"/"error" dispatch branch above resubmits a fresh
+            # job on the next --resume, exactly like the non-"done"
+            # terminal case just above.
+            db.update_scene(conn, run_id, idx, status="error", job_id=None)
             raise RuntimeError(f"scene asset generation returned no host_paths: job {scene['job_id']}")
         asset = Path(host_paths[0])
         asset_path = str(asset if asset.is_absolute() else (REPO_ROOT / asset).resolve())
@@ -177,10 +236,15 @@ def _run_generating_stage(conn, run_id, work_dir) -> None:
     db.update_run_status(conn, run_id, "assembling")
 
 
-def _run_assembling_stage(conn, run_id, work_dir) -> Path:
+def _run_assembling_stage(conn, run_id, work_dir) -> tuple[Path, bool]:
+    """Returns (output_path, freshly_completed). freshly_completed is False
+    when a resumed run was already "done" before this call — in that case
+    the work dir may already have been archived/removed by a prior run of
+    this same process, so callers must not re-archive or re-log the
+    completion event."""
     run = db.get_run(conn, run_id)
     if run["status"] == "done":
-        return Path(db.get_final_output(conn, run_id)["video_path"])
+        return Path(db.get_final_output(conn, run_id)["video_path"]), False
 
     print(f"run {run_id} — assembling...")
     scenes = db.get_scenes(conn, run_id)
@@ -198,7 +262,84 @@ def _run_assembling_stage(conn, run_id, work_dir) -> Path:
     sha256 = assembly._sha256_of(output_path)
     db.save_final_output(conn, run_id, str(output_path), sha256)
     db.update_run_status(conn, run_id, "done")
-    return output_path
+    return output_path, True
+
+
+def _archive_work_dir_if_configured(run_id, work_dir) -> None:
+    """Post-success cleanup only — must never affect whether a run is
+    considered successful. Skipped entirely (one-line notice, no error) if
+    NAS_HOST isn't set; a failed archive attempt is a soft warning that
+    keeps the local work dir intact, never a pipeline failure.
+
+    The whole archive-then-maybe-rmtree sequence is wrapped in a bare
+    try/except: `archive.archive_work_dir` itself never raises (it
+    reports failure via its return value), but `shutil.rmtree` can still
+    raise after a successful archive (e.g. a permissions error), and that
+    must not be allowed to escape this function either -- the run already
+    succeeded before this code runs, so nothing here may change the
+    process's exit code."""
+    if not NAS_HOST:
+        print(f"NAS_HOST not set — skipping NAS archival, keeping local work dir: {work_dir}")
+        return
+    destination = f"{NAS_SSH_USER}@{NAS_HOST}:{NAS_ARCHIVE_PATH}/{run_id}/"
+    try:
+        ok = archive.archive_work_dir(
+            work_dir, run_id,
+            nas_host=NAS_HOST,
+            nas_ssh_user=NAS_SSH_USER,
+            nas_archive_path=NAS_ARCHIVE_PATH,
+            nas_ssh_identity_file=NAS_SSH_IDENTITY_FILE or None,
+        )
+        if ok:
+            shutil.rmtree(work_dir)
+            print(f"archived work dir to NAS: {run_id}")
+        else:
+            print(
+                f"WARNING: NAS archival failed for run {run_id}; keeping local work dir "
+                f"at {work_dir}. Retry manually later with: "
+                f"rsync -az {work_dir}/ {destination}",
+                file=sys.stderr,
+            )
+    except Exception as exc:
+        # Covers e.g. shutil.rmtree failing after a successful archive
+        # (permissions error, stale NFS handle, etc.) -- the local
+        # work_dir not being removed in that case is the correct/expected
+        # outcome (rmtree failed, so nothing was actually deleted), not a
+        # bug. Never re-raise: this whole block is best-effort cleanup
+        # that runs strictly after the pipeline already succeeded.
+        print(
+            f"WARNING: NAS archival failed for run {run_id}; keeping local work dir "
+            f"at {work_dir}. Retry manually later with: "
+            f"rsync -az {work_dir}/ {destination} ({exc})",
+            file=sys.stderr,
+        )
+
+
+def _log_run_completed_event(conn, run_id, topic, niche, output_path) -> None:
+    """Best-effort: append one summary event to data/memory/events.jsonl,
+    matching orchestrator/memory/events.py's log_event JSONL format (one
+    JSON object per line: ts + event + merged fields). Reimplemented
+    locally rather than importing orchestrator.memory.events, preserving
+    this driver's HTTP-only contract with the orchestrator (see the
+    design spec's Future migration section — the driver never imports
+    orchestrator internals). Failures are swallowed, matching
+    log_event's own never-raises contract: this is a nice-to-have hook
+    for a future learning loop, not core pipeline correctness."""
+    try:
+        MEMORY_EVENTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "event": "content_pipeline_run_completed",
+            "run_id": run_id,
+            "topic": topic,
+            "niche": niche,
+            "output_path": str(output_path),
+            "scene_count": len(db.get_scenes(conn, run_id)),
+        }
+        with MEMORY_EVENTS_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, sort_keys=True, default=str) + "\n")
+    except Exception:
+        pass
 
 
 def main(argv=None) -> int:
@@ -219,13 +360,20 @@ def main(argv=None) -> int:
         polished = _run_script_stage(conn, run_id, run["topic"], source_texts)
         _run_storyboard_stage(conn, run_id, polished)
         _run_generating_stage(conn, run_id, work_dir)
-        output_path = _run_assembling_stage(conn, run_id, work_dir)
+        output_path, freshly_done = _run_assembling_stage(conn, run_id, work_dir)
     except Exception as exc:
         db.update_run_status(conn, run_id, "error")
         print(f"run {run_id} failed: {exc}", file=sys.stderr)
         print(traceback.format_exc(), file=sys.stderr)
         print(f"resume with: scripts/run-content-pipeline --resume {run_id}", file=sys.stderr)
         return 1
+
+    if freshly_done:
+        # Pure post-success cleanup/logging — the pipeline has already
+        # fully succeeded at this point, so neither of these can turn a
+        # successful run into a failed one.
+        _archive_work_dir_if_configured(run_id, work_dir)
+        _log_run_completed_event(conn, run_id, run["topic"], run["niche"], output_path)
 
     print(f"done: {output_path}")
     return 0
