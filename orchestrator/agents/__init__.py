@@ -24,3 +24,7 @@ def register(name: str, agent: Any) -> None:
 # Add new agents to this list as they ship.
 from . import echo      # noqa: E402,F401
 from . import research  # noqa: E402,F401
+from . import script_outline  # noqa: E402,F401
+from . import script_expand   # noqa: E402,F401
+from . import script_polish   # noqa: E402,F401
+from . import storyboard      # noqa: E402,F401

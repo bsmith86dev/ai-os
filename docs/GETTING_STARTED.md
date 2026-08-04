@@ -389,7 +389,37 @@ See [runbook.md](runbook.md#video-generation) for missing-model,
 checksum-mismatch, signing-identity, ComfyUI node-compatibility,
 cancellation, timeout, VRAM, and output-path troubleshooting.
 
-### 5.6 Media-router health (local-only)
+### 5.6 Content pipeline (topic + sources -> assembled video)
+
+First-slice proof of concept: manual topic input only (no automated
+discovery), tech/AI news niche, Kokoro narration, no music, no upload —
+see `docs/superpowers/specs/2026-08-04-content-pipeline-first-slice-design.md`
+for the full design and what's deliberately out of scope.
+
+Requires `./ai-stack core` (orchestrator, LiteLLM) plus `./ai-stack video`
+(ComfyUI + job worker, for scene visuals) and `./ai-stack voice` (Kokoro
+TTS + Whisper STT, for narration and subtitles) all running.
+
+```bash
+scripts/run-content-pipeline \
+  --topic "Pi-hole 6 Released" \
+  --source "https://example.com/pihole-6-release-notes" \
+  --source "pasted notes about what changed"
+```
+
+Prints a `run <id>` line, then each stage as it completes. A long-form
+video generates ~15-30 scenes, each needing a real GPU generation job —
+expect several hours for a full run (see the design spec's GPU-time
+discussion). If it's interrupted or fails partway, resume with:
+
+```bash
+scripts/run-content-pipeline --resume <run-id>
+```
+
+Output lands at `data/content/output/<run-id>.mp4`; pipeline state is
+inspectable directly in `data/content/pipeline.sqlite`.
+
+### 5.7 Media-router health (local-only)
 
 The media-router is intentionally health-only. Start it for local packaging and
 health checks; it exposes no generation or job API. Real generation stays behind
@@ -403,7 +433,7 @@ curl -fsS http://127.0.0.1:8080/health
 See [runbook.md](runbook.md#media-router-import-failure-or-missing-network)
 if the module import or external Docker network fails.
 
-### 5.7 Detection / VQA (Florence-2)
+### 5.8 Detection / VQA (Florence-2)
 
 Multi-task image understanding via one endpoint:
 
@@ -430,7 +460,7 @@ curl -s http://127.0.0.1:8001/v1/detect \
 
 All task names: `caption`, `detailed_caption`, `more_detailed_caption`, `od`, `detect`, `ocr`, `ocr_with_region`, `ground`, `phrase_grounding`, `region_proposal`, `dense_caption`.
 
-### 5.8 RAG — ingest documents, ask questions
+### 5.9 RAG — ingest documents, ask questions
 
 **Ingest** (chunks → embeds → stores in Qdrant):
 
@@ -455,7 +485,7 @@ curl -s -X POST http://127.0.0.1:8001/v1/rag/query \
 curl -s http://127.0.0.1:8001/v1/rag/stats | jq .
 ```
 
-### 5.9 Agents (pydantic-ai)
+### 5.10 Agents (pydantic-ai)
 
 List registered agents:
 
@@ -477,7 +507,7 @@ To **add a new agent**, use the scaffolding skill:
 ```
 That creates `orchestrator/agents/<name>.py` with a working pydantic-ai template; register it in `orchestrator/agents/__init__.py`.
 
-### 5.10 Episodic memory recall
+### 5.11 Episodic memory recall
 
 Every chat, agent run, voice turn, and image gen is logged. Recall recent turns:
 

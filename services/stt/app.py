@@ -79,12 +79,24 @@ async def transcribe(
             temperature=temperature,
             vad_filter=True,
         )
+        segments = list(segments)
         text = " ".join(s.text.strip() for s in segments)
     finally:
         Path(tmp_path).unlink(missing_ok=True)
 
     if response_format == "text":
         return text
+    if response_format == "verbose_json":
+        return {
+            "text": text,
+            "language": info.language,
+            "language_probability": info.language_probability,
+            "duration": info.duration,
+            "segments": [
+                {"start": s.start, "end": s.end, "text": s.text.strip()}
+                for s in segments
+            ],
+        }
     return {
         "text": text,
         "language": info.language,
