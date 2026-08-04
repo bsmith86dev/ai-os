@@ -521,22 +521,33 @@ def test_init_c2pa_creates_p256_identity_with_correct_modes(tmp_path):
     assert result.returncode == 0, result.stderr
     key = root / "private-key.pem"
     cert = root / "certificate.pem"
-    assert sorted(p.name for p in root.iterdir()) == ["certificate.pem", "private-key.pem"]
+    root_cert = root / "root-certificate.pem"
+    assert sorted(p.name for p in root.iterdir()) == [
+        "certificate.pem", "private-key.pem", "root-certificate.pem",
+    ]
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
     assert stat.S_IMODE(key.stat().st_mode) == 0o600
 
     key_check = subprocess.run(
-        ["openssl", "pkey", "-in", str(key), "-noout", "-text"],
+        ["openssl", "pkey", "-in", str(key), "-noout", "-check"],
         capture_output=True, text=True,
     )
     assert key_check.returncode == 0
-    assert "prime256v1" in key_check.stdout or "P-256" in key_check.stdout
 
     cert_check = subprocess.run(
         ["openssl", "x509", "-in", str(cert), "-noout", "-text"],
         capture_output=True, text=True,
     )
     assert cert_check.returncode == 0
+    assert "prime256v1" in cert_check.stdout or "P-256" in cert_check.stdout
+
+    # The leaf must be issued by the root, not self-signed — c2patool's
+    # trust model can't validate a leaf against itself as its own anchor.
+    chain_check = subprocess.run(
+        ["openssl", "verify", "-CAfile", str(root_cert), str(cert)],
+        capture_output=True, text=True,
+    )
+    assert chain_check.returncode == 0, chain_check.stdout + chain_check.stderr
 
     key_material = key.read_text(encoding="utf-8")
     assert key_material not in result.stdout

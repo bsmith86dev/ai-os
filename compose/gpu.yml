@@ -144,6 +144,13 @@ services:
     environment:
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility,graphics
+      # torch.jit.script segfaults natively (SIGSEGV) compiling kornia's
+      # epipolar module on RTX 5090/Blackwell + PyTorch 2.7.0 cu128 —
+      # triggered at import by ComfyUI's built-in comfy_extras/nodes_canny.py.
+      # Disabling TorchScript JIT avoids the crash; none of the curated Wan
+      # workflows rely on torch.jit.script. Revisit once a PyTorch release
+      # fixes sm_120 TorchScript codegen.
+      PYTORCH_JIT: "0"
     volumes:
       - ./data/comfyui:/comfyui
       - video_raw_staging:/comfyui/ComfyUI/output/video

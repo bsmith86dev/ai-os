@@ -24,6 +24,10 @@ RAW_VIDEO_DIR = Path(os.getenv("RAW_VIDEO_DIR", "/raw-video"))
 VERIFIED_VIDEO_DIR = Path(os.getenv("VERIFIED_VIDEO_DIR", "/verified-video"))
 C2PA_PRIVATE_KEY_PATH = os.getenv("C2PA_PRIVATE_KEY_PATH", "/run/secrets/c2pa/private-key.pem")
 C2PA_CERTIFICATE_PATH = os.getenv("C2PA_CERTIFICATE_PATH", "/run/secrets/c2pa/certificate.pem")
+# c2patool's trust model requires the signing cert to chain to a separate
+# trust anchor — a self-signed leaf cannot verify against itself. This is
+# the root CA certificate scripts/init-c2pa issues the signing cert from.
+C2PA_TRUST_ANCHOR_PATH = os.getenv("C2PA_TRUST_ANCHOR_PATH", "/run/secrets/c2pa/root-certificate.pem")
 
 
 class VideoProvenanceError(RuntimeError):
@@ -96,7 +100,7 @@ async def _terminate(process):
     await process.wait()
 
 
-async def _run_tool(command, *, runner, deadline, abort, failure):
+async def _run_tool(command, *, runner, deadline, abort, failure, env=None):
     if await _is_aborted(abort):
         raise VideoProvenanceAborted("video provenance processing aborted")
     remaining = deadline - time.monotonic()
@@ -104,7 +108,7 @@ async def _run_tool(command, *, runner, deadline, abort, failure):
         raise VideoProvenanceAborted("video provenance processing timed out")
     if runner is not None:
         try:
-            result = runner(command, timeout=remaining)
+            result = runner(command, timeout=remaining, env=env)
             if inspect.isawaitable(result):
                 task = asyncio.create_task(result)
                 while not task.done():
@@ -134,6 +138,7 @@ async def _run_tool(command, *, runner, deadline, abort, failure):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            env={**os.environ, **env} if env else None,
         )
     except Exception as exc:
         raise VideoProvenanceError(failure) from exc
@@ -188,12 +193,12 @@ def _probe(stdout, *, expected, require_h264):
     return values
 
 
-def _manifest(facts, *, prompt, preset, model, workflow, seed, key, cert):
+def _manifest(facts, *, prompt, preset, model, workflow, seed, key, cert, claim_label):
     data = {"prompt": prompt, "preset": preset, "model": model, "workflow": workflow,
             "seed": seed, "width": facts["width"], "height": facts["height"],
             "frames": facts["frames"], "fps": facts["fps"]}
     return {
-        "label": MANIFEST_LABEL, "claim_generator": "ai-os/1.0", "title": "ai-os generated video",
+        "label": claim_label, "claim_generator": "ai-os/1.0", "title": "ai-os generated video",
         "format": "video/mp4", "alg": "es256", "private_key": str(key), "sign_cert": str(cert),
         "assertions": [
             {"label": "c2pa.actions", "data": {"actions": [{"action": "c2pa.created", "digitalSourceType": "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"}]}},
@@ -202,17 +207,16 @@ def _manifest(facts, *, prompt, preset, model, workflow, seed, key, cert):
     }
 
 
-def _verify_report(stdout, expected_data):
+def _verify_report(stdout, expected_data, claim_label):
     try:
         report = json.loads(stdout)
-        manifest = report["manifests"][MANIFEST_LABEL]
-        assertions = manifest["assertions"]
-        data = next(a["data"] for a in assertions if a.get("label") == "ai-os.video")
-    except (TypeError, KeyError, StopIteration, json.JSONDecodeError) as exc:
+        manifest = report["manifests"][claim_label]
+        data = manifest["assertion_store"]["ai-os.video"]
+    except (TypeError, KeyError, json.JSONDecodeError) as exc:
         raise VideoProvenanceError("C2PA verification report is malformed") from exc
-    if report.get("validation_status") != [] or report.get("active_manifest") != MANIFEST_LABEL:
+    if report.get("validation_state") != "Valid" or report.get("active_manifest") != claim_label:
         raise VideoProvenanceError("C2PA verification failed")
-    if manifest.get("validation_status") != [] or data != expected_data:
+    if data != expected_data:
         raise VideoProvenanceError("C2PA verification facts do not match the job")
 
 
@@ -239,7 +243,8 @@ def _write_event(event):
 async def process_video(*, source_path, job_id, prompt, preset, model, workflow, seed,
                         width, height, frames, fps, prompt_id=None, raw_root=RAW_VIDEO_DIR,
                         verified_root=VERIFIED_VIDEO_DIR, key_path=C2PA_PRIVATE_KEY_PATH,
-                        certificate_path=C2PA_CERTIFICATE_PATH, runner=None,
+                        certificate_path=C2PA_CERTIFICATE_PATH,
+                        trust_anchor_path=C2PA_TRUST_ANCHOR_PATH, runner=None,
                         event_writer=_write_event, abort=None, timeout_seconds=2100):
     job_id = _uuid4(job_id)
     raw = _root(raw_root, "raw staging root")
@@ -248,9 +253,12 @@ async def process_video(*, source_path, job_id, prompt, preset, model, workflow,
         raise VideoProvenanceError("raw and verified video roots must be separate")
     source = _source(source_path, raw)
     key, cert = Path(key_path), Path(certificate_path)
+    trust_anchor = Path(trust_anchor_path)
     if key.is_symlink() or not key.is_file() or stat.S_IMODE(key.stat().st_mode) & 0o077:
         raise VideoProvenanceError("C2PA signing identity is unavailable or insecure")
     if cert.is_symlink() or not cert.is_file():
+        raise VideoProvenanceError("C2PA signing identity is unavailable or insecure")
+    if trust_anchor.is_symlink() or not trust_anchor.is_file():
         raise VideoProvenanceError("C2PA signing identity is unavailable or insecure")
     final = verified / f"aios_video_{job_id}.mp4"
     if final.exists() or final.is_symlink():
@@ -266,13 +274,15 @@ async def process_video(*, source_path, job_id, prompt, preset, model, workflow,
         facts = _probe(raw_report.stdout, expected=expected, require_h264=False)
         draw = "drawtext=fontfile=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf:text='AI-generated | ai-os':fontcolor=white:fontsize=24:box=1:boxcolor=black@0.55:boxborderw=8:x=w-tw-24:y=h-th-24"
         await _run_tool(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(source), "-vf", draw, "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", str(watermarked)], runner=runner, deadline=deadline, abort=abort, failure="FFmpeg video watermarking failed")
-        manifest = _manifest(facts, prompt=prompt, preset=preset, model=model, workflow=workflow, seed=seed, key=key, cert=cert)
+        claim_label = f"urn:c2pa:{uuid.uuid4()}"
+        manifest = _manifest(facts, prompt=prompt, preset=preset, model=model, workflow=workflow, seed=seed, key=key, cert=cert, claim_label=claim_label)
         manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
         await _run_tool(["c2patool", str(watermarked), "-m", str(manifest_path), "-o", str(partial)], runner=runner, deadline=deadline, abort=abort, failure="C2PA video signing failed")
         if not partial.is_file() or partial.stat().st_size <= 0:
             raise VideoProvenanceError("C2PA signing produced no video")
-        verification = await _run_tool(["c2patool", str(partial), "--trust", "--trust_anchors", str(cert), "--allowed_list", str(cert), "--detailed"], runner=runner, deadline=deadline, abort=abort, failure="C2PA video verification failed")
-        _verify_report(verification.stdout, manifest["assertions"][1]["data"])
+        trust_env = {"C2PATOOL_TRUST_ANCHORS": str(trust_anchor), "C2PATOOL_ALLOWED_LIST": str(trust_anchor)}
+        verification = await _run_tool(["c2patool", str(partial), "--detailed"], runner=runner, deadline=deadline, abort=abort, failure="C2PA video verification failed", env=trust_env)
+        _verify_report(verification.stdout, manifest["assertions"][1]["data"], claim_label)
         signed_report = await _run_tool(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(partial)], runner=runner, deadline=deadline, abort=abort, failure="signed video validation failed")
         _probe(
             signed_report.stdout,

@@ -37,6 +37,7 @@ services:
       - VIDEO_DOWNLOAD_BASE_URL=${VIDEO_DOWNLOAD_BASE_URL:-http://127.0.0.1:8001}
       - C2PA_PRIVATE_KEY_PATH=/run/secrets/c2pa/private-key.pem
       - C2PA_CERTIFICATE_PATH=/run/secrets/c2pa/certificate.pem
+      - C2PA_TRUST_ANCHOR_PATH=/run/secrets/c2pa/root-certificate.pem
       - MEMORY_EVENTS_PATH=/memory/events.jsonl
       - WORKFLOWS_DIR=/workflows
     volumes:
@@ -56,6 +57,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ./secrets/c2pa/root-certificate.pem
+        target: /run/secrets/c2pa/root-certificate.pem
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       ai-nats:
         condition: service_started
@@ -64,6 +71,14 @@ services:
     networks:
       - generation-network
     cap_drop: [ALL]
+    # The container runs as root (matching root-owned ./data/memory files)
+    # but secrets/c2pa/private-key.pem is 0600, owned by the host user —
+    # the only mode a non-privileged host user can create it with. Without
+    # DAC_READ_SEARCH, dropping ALL capabilities means root can no longer
+    # bypass that file's permission bits at all (cap_drop removes the
+    # override, it does not relax to normal-user permission checks).
+    # DAC_READ_SEARCH is read-only (no write bypass, unlike DAC_OVERRIDE).
+    cap_add: [DAC_READ_SEARCH]
     security_opt:
       - no-new-privileges:true
     read_only: true

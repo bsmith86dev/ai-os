@@ -6,14 +6,18 @@ usage() {
 Usage: init-c2pa
 
 Creates a local, self-signed P-256/ES256 C2PA signing identity under
-VIDEO_C2PA_ROOT (default: secrets/c2pa). This identity embeds and verifies
-C2PA manifests on generated video entirely offline: it never contacts a
+VIDEO_C2PA_ROOT (default: secrets/c2pa): a root CA certificate plus a leaf
+signing certificate issued by that root (c2patool's trust model requires the
+signing cert to be issued by a separate trust anchor — a single self-signed
+leaf cannot verify against itself). This identity embeds and verifies C2PA
+manifests on generated video entirely offline: it never contacts a
 certificate authority and never uses a public domain. Public C2PA validators
 will report the identity as untrusted (expected for a local, self-hosted
 signer) — local `c2patool` verification remains cryptographically valid.
 
 Idempotent: re-running with a valid existing identity in place does nothing.
-The private key is never printed.
+Private key material is never printed. The root CA's own private key exists
+only transiently to issue the leaf certificate and is discarded afterward.
 USAGE
 }
 
@@ -28,14 +32,18 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 C2PA_ROOT="${VIDEO_C2PA_ROOT:-$REPO_ROOT/secrets/c2pa}"
 KEY_PATH="$C2PA_ROOT/private-key.pem"
 CERT_PATH="$C2PA_ROOT/certificate.pem"
+ROOT_CERT_PATH="$C2PA_ROOT/root-certificate.pem"
 
 mkdir -p "$C2PA_ROOT"
 chmod 0700 "$C2PA_ROOT"
 
 # Idempotent: a valid existing identity is left untouched.
-if [ -f "$KEY_PATH" ] && [ ! -L "$KEY_PATH" ] && [ -f "$CERT_PATH" ] && [ ! -L "$CERT_PATH" ]; then
+if [ -f "$KEY_PATH" ] && [ ! -L "$KEY_PATH" ] \
+    && [ -f "$CERT_PATH" ] && [ ! -L "$CERT_PATH" ] \
+    && [ -f "$ROOT_CERT_PATH" ] && [ ! -L "$ROOT_CERT_PATH" ]; then
   if openssl pkey -in "$KEY_PATH" -noout >/dev/null 2>&1 \
-      && openssl x509 -in "$CERT_PATH" -noout >/dev/null 2>&1; then
+      && openssl x509 -in "$CERT_PATH" -noout >/dev/null 2>&1 \
+      && openssl x509 -in "$ROOT_CERT_PATH" -noout >/dev/null 2>&1; then
     echo "OK    existing signing identity is valid, leaving it in place"
     exit 0
   fi
@@ -50,7 +58,7 @@ shopt -u nullglob
 for entry in "${entries[@]}"; do
   base="$(basename "$entry")"
   case "$base" in
-    private-key.pem|certificate.pem)
+    private-key.pem|certificate.pem|root-certificate.pem)
       if [ -e "$entry" ] && [ ! -f "$entry" ]; then
         echo "ERROR: $entry exists and is not a regular file; refusing to overwrite it." >&2
         exit 1
@@ -67,23 +75,38 @@ WORK_DIR="$(mktemp -d "$C2PA_ROOT/.init-XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 chmod 0700 "$WORK_DIR"
 
+ROOT_KEY_TMP="$WORK_DIR/root-key.pem"
+ROOT_CERT_TMP="$WORK_DIR/root-certificate.pem"
 KEY_TMP="$WORK_DIR/private-key.pem"
+CSR_TMP="$WORK_DIR/leaf.csr"
 CERT_TMP="$WORK_DIR/certificate.pem"
+EXT_TMP="$WORK_DIR/leaf.ext"
 
-openssl ecparam -name prime256v1 -genkey -noout -out "$KEY_TMP" >/dev/null 2>&1
+# Root CA — exists only to be a trust anchor for the leaf below. Its key
+# never leaves $WORK_DIR (cleaned up on exit) once the leaf is issued.
+openssl ecparam -name prime256v1 -genkey -noout -out "$ROOT_KEY_TMP" >/dev/null 2>&1
 openssl req -new -x509 -sha256 -days 3650 \
-  -key "$KEY_TMP" -out "$CERT_TMP" \
-  -subj "/O=ai-os (local)/CN=ai-os local video signer" \
-  -addext "keyUsage=critical,digitalSignature" \
-  -addext "extendedKeyUsage=emailProtection" \
-  -addext "basicConstraints=critical,CA:false" >/dev/null 2>&1
+  -key "$ROOT_KEY_TMP" -out "$ROOT_CERT_TMP" \
+  -subj "/O=ai-os (local)/CN=ai-os local root" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign" \
+  -addext "basicConstraints=critical,CA:true,pathlen:0" >/dev/null 2>&1
+
+# Leaf signing certificate, issued by the root above.
+openssl ecparam -name prime256v1 -genkey -noout -out "$KEY_TMP" >/dev/null 2>&1
+openssl req -new -key "$KEY_TMP" -out "$CSR_TMP" \
+  -subj "/O=ai-os (local)/CN=ai-os local video signer" >/dev/null 2>&1
+printf 'keyUsage=critical,digitalSignature\nextendedKeyUsage=emailProtection\nbasicConstraints=critical,CA:false\n' > "$EXT_TMP"
+openssl x509 -req -in "$CSR_TMP" -CA "$ROOT_CERT_TMP" -CAkey "$ROOT_KEY_TMP" -CAcreateserial \
+  -days 3650 -sha256 -out "$CERT_TMP" -extfile "$EXT_TMP" >/dev/null 2>&1
 
 chmod 0600 "$KEY_TMP"
-chmod 0644 "$CERT_TMP"
+chmod 0644 "$CERT_TMP" "$ROOT_CERT_TMP"
 mv -f "$KEY_TMP" "$KEY_PATH"
 mv -f "$CERT_TMP" "$CERT_PATH"
+mv -f "$ROOT_CERT_TMP" "$ROOT_CERT_PATH"
 
 echo "OK    created local C2PA signing identity in $C2PA_ROOT"
 echo "      private key: $KEY_PATH (0600, never printed)"
 echo "      certificate: $CERT_PATH (0644)"
+echo "      root certificate (trust anchor): $ROOT_CERT_PATH (0644)"
 echo "      Public validators will show this identity as untrusted; local verification is valid."

@@ -38,6 +38,7 @@ class RecordingRunner:
 
     def __init__(self, *, fail=None, malformed_report=False, secret_stderr=False):
         self.calls: list[list[str]] = []
+        self.envs: list[dict | None] = []
         self.manifests: list[dict] = []
         self.fail = fail
         self.malformed_report = malformed_report
@@ -46,6 +47,7 @@ class RecordingRunner:
     async def __call__(self, args, **kwargs):
         command = [str(value) for value in args]
         self.calls.append(command)
+        self.envs.append(kwargs.get("env"))
         executable = Path(command[0]).name
         operation = "ffprobe" if executable == "ffprobe" else ("ffmpeg" if executable == "ffmpeg" else (
             "sign" if "-m" in command else "verify"
@@ -75,12 +77,12 @@ class RecordingRunner:
             output.write_bytes(b"c2pa-signed-mp4")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
+        claim_label = self.manifests[0]["label"]
         report = {
-            "active_manifest": MANIFEST_LABEL,
-            "validation_status": [],
-            "manifests": {MANIFEST_LABEL: {
-                "validation_status": [],
-                "assertions": [{"label": "ai-os.video", "data": self.manifests[0]["assertions"][1]["data"]}],
+            "active_manifest": claim_label,
+            "validation_state": "Valid",
+            "manifests": {claim_label: {
+                "assertion_store": {"ai-os.video": self.manifests[0]["assertions"][1]["data"]},
             }},
         }
         stdout = "not-json" if self.malformed_report else json.dumps(report)
@@ -92,8 +94,10 @@ def _kwargs(raw_root: Path, verified_root: Path, source: Path, runner, event_wri
     secrets_root.mkdir(exist_ok=True)
     key_path = secrets_root / "private-key.pem"
     certificate_path = secrets_root / "certificate.pem"
+    trust_anchor_path = secrets_root / "root-certificate.pem"
     key_path.write_text("test key")
     certificate_path.write_text("test certificate")
+    trust_anchor_path.write_text("test root certificate")
     key_path.chmod(0o600)
     return {
         "source_path": source,
@@ -112,6 +116,7 @@ def _kwargs(raw_root: Path, verified_root: Path, source: Path, runner, event_wri
         "verified_root": verified_root,
         "key_path": str(key_path),
         "certificate_path": str(certificate_path),
+        "trust_anchor_path": str(trust_anchor_path),
         "runner": runner,
         "event_writer": event_writer,
     }
@@ -159,9 +164,13 @@ def test_process_video_watermarks_signs_verifies_and_atomically_publishes(tmp_pa
     verify = runner.calls[3]
     assert verify[0] == "c2patool"
     assert verify[1].endswith(".partial.mp4")
-    assert verify[verify.index("--trust_anchors") + 1] == kwargs["certificate_path"]
-    assert verify[verify.index("--allowed_list") + 1] == kwargs["certificate_path"]
+    assert "--trust" not in verify
+    assert "--trust_anchors" not in verify
+    assert "--allowed_list" not in verify
     assert "--json" not in verify
+    verify_env = runner.envs[3]
+    assert verify_env["C2PATOOL_TRUST_ANCHORS"] == kwargs["trust_anchor_path"]
+    assert verify_env["C2PATOOL_ALLOWED_LIST"] == kwargs["trust_anchor_path"]
     assert events and events[0]["event_type"] == "generation"
     assert events[0]["data"]["verification"] == {
         "embedded": True,
@@ -172,7 +181,8 @@ def test_process_video_watermarks_signs_verifies_and_atomically_publishes(tmp_pa
     assert events[0]["data"]["output_file"] == str(canonical)
 
     manifest_text = json.dumps(runner.manifests[0])
-    assert MANIFEST_LABEL in manifest_text
+    assert runner.manifests[0]["label"].startswith("urn:c2pa:")
+    assert runner.manifests[0]["claim_generator"] == "ai-os/1.0"
     assert "trainedAlgorithmicMedia" in manifest_text
     assert "waves at dawn" in manifest_text
     assert runner.manifests[0]["private_key"] == kwargs["key_path"]
@@ -281,6 +291,22 @@ def test_missing_signing_identity_is_fatal_before_tools_run(tmp_path):
 
     with pytest.raises(VideoProvenanceError, match="signing identity"):
         asyncio.run(process_video(**kwargs))
+
+
+def test_missing_trust_anchor_is_fatal_before_tools_run(tmp_path):
+    raw_root = tmp_path / "raw"
+    verified_root = tmp_path / "verified"
+    raw_root.mkdir()
+    verified_root.mkdir()
+    source = raw_root / "source.mp4"
+    source.write_bytes(b"raw")
+    runner = RecordingRunner()
+    kwargs = _kwargs(raw_root, verified_root, source, runner, lambda _event: None)
+    Path(kwargs["trust_anchor_path"]).unlink()
+
+    with pytest.raises(VideoProvenanceError, match="signing identity"):
+        asyncio.run(process_video(**kwargs))
+    assert runner.calls == []
 
     assert runner.calls == []
 

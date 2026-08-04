@@ -12,10 +12,17 @@ from types import MappingProxyType
 from typing import Mapping
 
 
-_REPOSITORY_WORKFLOWS_DIR = (
-    Path(__file__).resolve().parents[2] / "comfyui" / "workflows"
-)
-WORKFLOWS_DIR = Path(os.getenv("WORKFLOWS_DIR", _REPOSITORY_WORKFLOWS_DIR))
+def _default_workflows_dir() -> Path:
+    # Only valid for the repo's own dev-time layout
+    # (services/job-worker/video_presets.py, 2 levels under the repo
+    # root). The container copies this file flat into /app, where this
+    # would raise — WORKFLOWS_DIR is always set there, so this default
+    # must stay lazy and only run when the env var is actually absent.
+    return Path(__file__).resolve().parents[2] / "comfyui" / "workflows"
+
+
+_env_workflows_dir = os.getenv("WORKFLOWS_DIR")
+WORKFLOWS_DIR = Path(_env_workflows_dir) if _env_workflows_dir else _default_workflows_dir()
 _DEFAULT_PROMPT = "A cinematic landscape"
 _NEGATIVE_PROMPT = (
     "oversaturated, overexposed, static, blurry details, subtitles, low quality, "

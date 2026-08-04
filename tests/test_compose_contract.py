@@ -193,6 +193,7 @@ def test_video_worker_has_narrow_mounts_and_no_host_or_model_control(
     for target in (
         "/run/secrets/c2pa/private-key.pem",
         "/run/secrets/c2pa/certificate.pem",
+        "/run/secrets/c2pa/root-certificate.pem",
     ):
         secret = _mount(worker, target)
         assert secret["read_only"] is True
