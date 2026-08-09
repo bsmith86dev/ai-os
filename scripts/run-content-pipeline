@@ -17,7 +17,6 @@ import argparse
 import datetime as dt
 import json
 import os
-import shutil
 import sys
 import time
 import traceback
@@ -27,22 +26,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from content_pipeline import archive, assembly, assets, db, narration, research, script_stages, storyboard, subtitles  # noqa: E402
+from content_pipeline import assembly, assets, db, narration, research, script_stages, storyboard, subtitles  # noqa: E402
 
 ORCHESTRATOR_BASE = os.getenv("ORCHESTRATOR_BASE_URL", "http://127.0.0.1:8001")
 TTS_BASE = os.getenv("CONTENT_PIPELINE_TTS_BASE", "http://127.0.0.1:8004")
 STT_BASE = os.getenv("CONTENT_PIPELINE_STT_BASE", "http://127.0.0.1:8003")
 OUTPUT_DIR = REPO_ROOT / "data" / "content" / "output"
 WORK_DIR_ROOT = REPO_ROOT / "data" / "content" / "work"
-
-# NAS archival (optional, opt-in via NAS_HOST — same local-first pattern as
-# OPENAI_API_KEY/ANTHROPIC_API_KEY per CLAUDE.md: never required for the
-# pipeline to run). Empty/unset defaults so CI and dev machines without a
-# NAS keep working exactly as before.
-NAS_HOST = os.getenv("NAS_HOST", "")
-NAS_SSH_USER = os.getenv("NAS_SSH_USER", "")
-NAS_ARCHIVE_PATH = os.getenv("NAS_ARCHIVE_PATH", "")
-NAS_SSH_IDENTITY_FILE = os.getenv("NAS_SSH_IDENTITY_FILE", "")
 
 MEMORY_EVENTS_PATH = Path(os.getenv("MEMORY_EVENTS_PATH", str(REPO_ROOT / "data" / "memory" / "events.jsonl")))
 
@@ -239,9 +229,7 @@ def _run_generating_stage(conn, run_id, work_dir) -> None:
 def _run_assembling_stage(conn, run_id, work_dir) -> tuple[Path, bool]:
     """Returns (output_path, freshly_completed). freshly_completed is False
     when a resumed run was already "done" before this call — in that case
-    the work dir may already have been archived/removed by a prior run of
-    this same process, so callers must not re-archive or re-log the
-    completion event."""
+    callers must not re-log the completion event."""
     run = db.get_run(conn, run_id)
     if run["status"] == "done":
         return Path(db.get_final_output(conn, run_id)["video_path"]), False
@@ -263,56 +251,6 @@ def _run_assembling_stage(conn, run_id, work_dir) -> tuple[Path, bool]:
     db.save_final_output(conn, run_id, str(output_path), sha256)
     db.update_run_status(conn, run_id, "done")
     return output_path, True
-
-
-def _archive_work_dir_if_configured(run_id, work_dir) -> None:
-    """Post-success cleanup only — must never affect whether a run is
-    considered successful. Skipped entirely (one-line notice, no error) if
-    NAS_HOST isn't set; a failed archive attempt is a soft warning that
-    keeps the local work dir intact, never a pipeline failure.
-
-    The whole archive-then-maybe-rmtree sequence is wrapped in a bare
-    try/except: `archive.archive_work_dir` itself never raises (it
-    reports failure via its return value), but `shutil.rmtree` can still
-    raise after a successful archive (e.g. a permissions error), and that
-    must not be allowed to escape this function either -- the run already
-    succeeded before this code runs, so nothing here may change the
-    process's exit code."""
-    if not NAS_HOST:
-        print(f"NAS_HOST not set — skipping NAS archival, keeping local work dir: {work_dir}")
-        return
-    destination = f"{NAS_SSH_USER}@{NAS_HOST}:{NAS_ARCHIVE_PATH}/{run_id}/"
-    try:
-        ok = archive.archive_work_dir(
-            work_dir, run_id,
-            nas_host=NAS_HOST,
-            nas_ssh_user=NAS_SSH_USER,
-            nas_archive_path=NAS_ARCHIVE_PATH,
-            nas_ssh_identity_file=NAS_SSH_IDENTITY_FILE or None,
-        )
-        if ok:
-            shutil.rmtree(work_dir)
-            print(f"archived work dir to NAS: {run_id}")
-        else:
-            print(
-                f"WARNING: NAS archival failed for run {run_id}; keeping local work dir "
-                f"at {work_dir}. Retry manually later with: "
-                f"rsync -az {work_dir}/ {destination}",
-                file=sys.stderr,
-            )
-    except Exception as exc:
-        # Covers e.g. shutil.rmtree failing after a successful archive
-        # (permissions error, stale NFS handle, etc.) -- the local
-        # work_dir not being removed in that case is the correct/expected
-        # outcome (rmtree failed, so nothing was actually deleted), not a
-        # bug. Never re-raise: this whole block is best-effort cleanup
-        # that runs strictly after the pipeline already succeeded.
-        print(
-            f"WARNING: NAS archival failed for run {run_id}; keeping local work dir "
-            f"at {work_dir}. Retry manually later with: "
-            f"rsync -az {work_dir}/ {destination} ({exc})",
-            file=sys.stderr,
-        )
 
 
 def _log_run_completed_event(conn, run_id, topic, niche, output_path) -> None:
@@ -369,10 +307,6 @@ def main(argv=None) -> int:
         return 1
 
     if freshly_done:
-        # Pure post-success cleanup/logging — the pipeline has already
-        # fully succeeded at this point, so neither of these can turn a
-        # successful run into a failed one.
-        _archive_work_dir_if_configured(run_id, work_dir)
         _log_run_completed_event(conn, run_id, run["topic"], run["niche"], output_path)
 
     print(f"done: {output_path}")

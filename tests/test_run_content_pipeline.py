@@ -28,10 +28,6 @@ def driver(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "OUTPUT_DIR", tmp_path / "output")
     monkeypatch.setattr(module, "WORK_DIR_ROOT", tmp_path / "work")
     monkeypatch.setattr(module, "MEMORY_EVENTS_PATH", tmp_path / "events.jsonl")
-    # NAS archival is opt-in via NAS_HOST; keep it unset by default so the
-    # existing (pre-Item-B) tests exercise the "skipped" path exactly like
-    # any environment without a NAS configured.
-    monkeypatch.setattr(module, "NAS_HOST", "")
     return module
 
 
@@ -592,110 +588,17 @@ def test_resume_pre_polish_still_enforces_budget_check(monkeypatch, driver, caps
     assert db.get_run(conn, run_id)["status"] == "error"
 
 
-# --- Item B: NAS archival of finished run work directories -------------
-
-def test_nas_archival_skipped_when_nas_host_unset(monkeypatch, driver):
+def test_successful_run_keeps_local_work_dir_without_archive_stage(monkeypatch, driver):
     _stub_all_stages(monkeypatch, driver)
-    # driver fixture already sets NAS_HOST = "" by default; assert
-    # archive_work_dir is never even called (not attempted-and-silently-
-    # failed) and the local work dir survives.
-    calls = []
-    monkeypatch.setattr(driver.archive, "archive_work_dir", lambda *a, **kw: calls.append((a, kw)) or True)
 
-    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
-
-    assert exit_code == 0
-    assert calls == []
-    conn = db.connect()
-    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
-    assert (driver.WORK_DIR_ROOT / run_id).exists()
-
-
-def test_nas_archival_success_removes_local_work_dir(monkeypatch, driver):
-    _stub_all_stages(monkeypatch, driver)
-    monkeypatch.setattr(driver, "NAS_HOST", "10.0.20.5")
-    monkeypatch.setattr(driver, "NAS_SSH_USER", "root")
-    monkeypatch.setattr(driver, "NAS_ARCHIVE_PATH", "/mnt/archive/techinb")
-    monkeypatch.setattr(driver.archive, "archive_work_dir", lambda *a, **kw: True)
-
-    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
+    exit_code = driver.main(["--topic", "Topic", "--source", "local notes"])
 
     assert exit_code == 0
     conn = db.connect()
     run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
-    assert not (driver.WORK_DIR_ROOT / run_id).exists()
-
-
-def test_nas_archival_failure_keeps_local_work_dir_and_run_still_succeeds(monkeypatch, driver, capsys):
-    _stub_all_stages(monkeypatch, driver)
-    monkeypatch.setattr(driver, "NAS_HOST", "10.0.20.5")
-    monkeypatch.setattr(driver, "NAS_SSH_USER", "root")
-    monkeypatch.setattr(driver, "NAS_ARCHIVE_PATH", "/mnt/archive/techinb")
-    monkeypatch.setattr(driver.archive, "archive_work_dir", lambda *a, **kw: False)
-
-    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
-
-    assert exit_code == 0
-    conn = db.connect()
-    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
-    assert db.get_run(conn, run_id)["status"] == "done"
-    assert (driver.WORK_DIR_ROOT / run_id).exists()
-    assert "NAS archival failed" in capsys.readouterr().err
-
-
-def test_nas_archival_missing_rsync_binary_run_still_succeeds(monkeypatch, driver, capsys):
-    """Item 1: a missing rsync binary must not crash an otherwise fully
-    successful run. archive_work_dir's own subprocess.run raising
-    FileNotFoundError (exactly what a real missing-executable
-    subprocess.run call does) must be caught inside archive_work_dir
-    itself and reported as a plain archival failure -- exit 0, status
-    still 'done', local work_dir preserved, warning printed."""
-    _stub_all_stages(monkeypatch, driver)
-    monkeypatch.setattr(driver, "NAS_HOST", "10.0.20.5")
-    monkeypatch.setattr(driver, "NAS_SSH_USER", "root")
-    monkeypatch.setattr(driver, "NAS_ARCHIVE_PATH", "/mnt/archive/techinb")
-
-    def fake_run(cmd, capture_output, text, timeout):
-        raise FileNotFoundError("[Errno 2] No such file or directory: 'rsync'")
-
-    monkeypatch.setattr(driver.archive.subprocess, "run", fake_run)
-
-    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
-
-    assert exit_code == 0
-    conn = db.connect()
-    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
-    assert db.get_run(conn, run_id)["status"] == "done"
-    assert (driver.WORK_DIR_ROOT / run_id).exists()
-    assert "NAS archival failed" in capsys.readouterr().err
-
-
-def test_nas_archival_rmtree_failure_after_success_still_exit_zero(monkeypatch, driver, capsys):
-    """Item 1: if the archive itself succeeds but the subsequent
-    shutil.rmtree cleanup fails (e.g. a permissions error), the run must
-    still be considered successful -- exit 0, status 'done' -- and because
-    the rmtree failed, the local work_dir correctly remains on disk (that
-    is the expected outcome here, not a bug: nothing was actually
-    deleted)."""
-    _stub_all_stages(monkeypatch, driver)
-    monkeypatch.setattr(driver, "NAS_HOST", "10.0.20.5")
-    monkeypatch.setattr(driver, "NAS_SSH_USER", "root")
-    monkeypatch.setattr(driver, "NAS_ARCHIVE_PATH", "/mnt/archive/techinb")
-    monkeypatch.setattr(driver.archive, "archive_work_dir", lambda *a, **kw: True)
-
-    def fake_rmtree(path):
-        raise PermissionError("[Errno 13] Permission denied")
-
-    monkeypatch.setattr(driver.shutil, "rmtree", fake_rmtree)
-
-    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
-
-    assert exit_code == 0
-    conn = db.connect()
-    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
-    assert db.get_run(conn, run_id)["status"] == "done"
-    assert (driver.WORK_DIR_ROOT / run_id).exists()
-    assert "NAS archival failed" in capsys.readouterr().err
+    assert (driver.WORK_DIR_ROOT / run_id).is_dir()
+    assert not hasattr(driver, "_archive_work_dir_if_configured")
+    assert not hasattr(driver, "NAS_HOST")
 
 
 # --- Item C (M7): events.jsonl summary-event hook ----------------------

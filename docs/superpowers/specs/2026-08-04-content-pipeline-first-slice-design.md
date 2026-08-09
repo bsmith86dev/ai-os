@@ -97,7 +97,6 @@ driver imported them directly instead of calling them over HTTP.
 | `scripts/content_pipeline/narration.py` | Per scene: `POST {TTS_BASE}/v1/audio/speech` with the scene's narration text, save the WAV, note its exact duration. |
 | `scripts/content_pipeline/subtitles.py` | Per scene: `POST {STT_BASE}/v1/audio/transcriptions` with `response_format=verbose_json` (see `services/stt/app.py` row below) against the narration WAV, accumulate into one run-level SRT with correct absolute offsets. |
 | `scripts/content_pipeline/assembly.py` | ffmpeg: stretch/loop each scene's visual to its real narration duration, concat, mux narration, burn subtitles, write final `.mp4` under a new `data/content/output/` directory. |
-| `scripts/content_pipeline/archive.py` | Post-success only: rsyncs a finished run's work directory to an optionally-configured NAS over SSH and reports success/failure (transfer only — never deletes; see the NAS archival note under Data model below). |
 | `scripts/content_pipeline/db.py` | The SQLite state store: schema/connection setup plus one read/write function per table below, used by every stage module and the driver to persist and resume progress. |
 | `scripts/run-content-pipeline` | CLI driver. Runs the stages in order, reads/writes the SQLite state below, prints progress, and is safe to re-run against an in-progress run (resumes from the last completed stage/scene). |
 | `services/stt/app.py` (modify) | Verified during design review: the existing `/v1/audio/transcriptions` only returns `{"text": ...}` — it discards the per-segment `start`/`end` timestamps `faster-whisper` already computes. Add a `response_format=verbose_json` branch returning `{"text": ..., "segments": [{"start": ..., "end": ..., "text": ...}]}`. Additive only — existing `json`/`text` formats are unchanged, so nothing else that calls this endpoint (e.g. `/v1/voice/turn`) is affected. |
@@ -223,23 +222,11 @@ A completed run also appends one summary event to the existing
 — the hook for the later "what worked before" learning loop, even though
 that loop isn't built yet.
 
-### NAS archival (added in the second fix pass)
+### NAS archival (withdrawn)
 
-A run's per-run work directory (`data/content/work/<run_id>/` — scene
-renders, narration WAVs, subtitle JSON, everything `assemble_video` reads)
-is not deleted automatically; left alone it grows unbounded across runs.
-Once a run finishes successfully (`final_output` already saved), the
-driver optionally archives that directory to a NAS over SSH/rsync and
-removes the local copy. This is opt-in via env vars — `NAS_HOST`,
-`NAS_SSH_USER`, `NAS_ARCHIVE_PATH`, and the optional
-`NAS_SSH_IDENTITY_FILE` — following the same local-first pattern as
-`OPENAI_API_KEY`/`ANTHROPIC_API_KEY`: if `NAS_HOST` is unset, archival is
-skipped entirely (no error) and the work dir stays on local disk, exactly
-as before this feature existed. Archival always runs after the run is
-already considered successful, so a failed archive attempt is a soft
-warning (local copy kept, retry command printed) — it can never turn a
-successful run into a failed one. Auth is key-based SSH via the operator's
-existing `~/.ssh` config; no password support.
+The 2026-08-09 stabilization design withdrew this behavior because it
+transferred unverified artifacts and deleted local work automatically.
+Successful first-slice runs now retain their work directories locally.
 
 ## Error handling
 

@@ -419,17 +419,9 @@ scripts/run-content-pipeline --resume <run-id>
 Output lands at `data/content/output/<run-id>.mp4`; pipeline state is
 inspectable directly in `data/content/pipeline.sqlite`.
 
-Once a run finishes successfully, its per-run work directory
-(`data/content/work/<run-id>/`, the scene renders/audio/subtitles used
-during assembly) is archived to a NAS over SSH/rsync and removed locally,
-if configured — set `NAS_HOST`, `NAS_SSH_USER`, and `NAS_ARCHIVE_PATH` in
-`.env` to enable it; `NAS_SSH_IDENTITY_FILE` is optional and only needed
-to override your default SSH identity. Leave `NAS_HOST` unset (the
-default) to skip archival entirely and keep work directories on local
-disk — no NAS is required to run the pipeline. If an archive attempt
-fails (NAS unreachable, etc.), the local work dir is kept and the CLI
-prints a warning with the exact `rsync` command to retry manually; a
-failed archive never marks the run itself as failed.
+Pipeline work files remain under `data/content/work/<run-id>/` after a
+successful run. The first slice never archives, uploads, or deletes them.
+Export and retention require a later provenance-complete workflow.
 
 ### 5.7 Media-router health (local-only)
 
