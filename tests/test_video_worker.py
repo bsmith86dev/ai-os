@@ -1724,9 +1724,10 @@ def test_image_job_retains_result_contract_and_prompt_heartbeat_cleanup(
         "workflow": "sd15_txt2img.json",
         "seed": 17,
         "files": ["still image.png"],
-            "view_urls": [
-                "http://127.0.0.1:8001/v1/images/view?filename=still image.png&subfolder=renders&type=output"
-            ],
+        "host_paths": ["data/comfyui/ComfyUI/output/renders/still image.png"],
+        "view_urls": [
+            "http://127.0.0.1:8001/v1/images/view?filename=still image.png&subfolder=renders&type=output"
+        ],
     }
     assert http.prompts[0]["prompt"]["2"]["inputs"]["text"] == "a still lake"
     assert http.prompts[0]["prompt"]["5"]["inputs"]["seed"] == 17

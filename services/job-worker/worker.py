@@ -29,6 +29,9 @@ COMFY_URL = os.getenv("COMFY_URL", "http://localhost:8188")
 COMFY_PUBLIC_URL = os.getenv(
     "COMFY_PUBLIC_URL", "http://127.0.0.1:8001/v1/images"
 )
+# Same env var/default as orchestrator/tools/imagegen.py's synchronous image
+# path, so both give callers a host-filesystem path under the same root.
+COMFY_OUTPUT_HOST_DIR = os.getenv("COMFY_OUTPUT_HOST_DIR", "data/comfyui/ComfyUI/output")
 WORKFLOWS_DIR = Path(os.getenv("WORKFLOWS_DIR", "/workflows"))
 
 WORKFLOW_NODE_MAP = {
@@ -166,10 +169,22 @@ async def process_image_job(
         resp.raise_for_status()
         data = resp.json()
         if data.get("node_errors"):
-            return {"error": "ComfyUI rejected the image workflow"}
+            return {"error": f"ComfyUI rejected the image workflow: {data['node_errors']}"[:500]}
         prompt_id = data["prompt_id"]
-    except Exception:
-        return {"error": "ComfyUI image prompt submission failed"}
+    except requests.HTTPError as e:
+        # ComfyUI's prompt-validation failures (e.g. a workflow referencing
+        # a checkpoint/model that isn't actually provisioned) land here as
+        # a non-2xx response with the real reason in the body -- surface it
+        # instead of a generic message, so a misconfigured workflow doesn't
+        # require a container-log dive to diagnose.
+        detail = ""
+        try:
+            detail = e.response.text[:500]
+        except Exception:
+            pass
+        return {"error": f"ComfyUI image prompt submission failed: {detail or e}"[:600]}
+    except Exception as e:
+        return {"error": f"ComfyUI image prompt submission failed: {e}"[:600]}
 
     logger.info(f"[{job_id}] submitted image workflow to ComfyUI")
 
@@ -211,6 +226,20 @@ async def process_image_job(
                     )
                     for img in images
                 ]
+                # Mirrors orchestrator/tools/imagegen.py's _host_path(): the
+                # video job path (video.py) already includes host_paths in
+                # its result, but this image path previously didn't, which
+                # left callers needing a host-filesystem path (e.g. the
+                # content pipeline's ffmpeg assembly stage) with no way to
+                # locate the file ComfyUI actually wrote.
+                host_paths = [
+                    "/".join(
+                        [COMFY_OUTPUT_HOST_DIR.rstrip("/")]
+                        + ([img["subfolder"]] if img.get("subfolder") else [])
+                        + [img.get("filename", "")]
+                    )
+                    for img in images
+                ]
 
                 logger.info(f"[{job_id}] image gen complete: {len(images)} images")
                 return {
@@ -218,6 +247,7 @@ async def process_image_job(
                     "workflow": workflow_name,
                     "seed": seed,
                     "files": [img.get("filename", "") for img in images],
+                    "host_paths": host_paths,
                     "view_urls": view_urls,
                 }
         except Exception:

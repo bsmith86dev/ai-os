@@ -9,7 +9,7 @@ import requests
 
 from . import db
 
-_TIMEOUT = 300
+_TIMEOUT = 600
 
 
 def _run_agent(orchestrator_base_url: str, name: str, input_text: str) -> str:

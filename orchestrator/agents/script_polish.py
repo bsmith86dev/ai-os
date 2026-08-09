@@ -8,7 +8,7 @@ from . import register
 from .base import make_agent
 
 agent = make_agent(
-    model_name="local-llm",
+    model_name="local-hermes",
     system_prompt=(
         "You are a video script editor. You will be given a full draft "
         "narration script. Rewrite it for a YouTube audience: tighten "

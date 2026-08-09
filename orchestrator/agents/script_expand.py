@@ -6,7 +6,7 @@ from . import register
 from .base import make_agent
 
 agent = make_agent(
-    model_name="local-llm",
+    model_name="local-hermes",
     system_prompt=(
         "You are a tech/AI news video scriptwriter. You will be given an "
         "outline and the original source material. Expand the outline "

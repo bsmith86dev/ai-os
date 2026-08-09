@@ -18,8 +18,13 @@ class GPUTrafficController:
     """
 
     LANE_TARGETS = {
+        # 120s was too tight for a cold boot on this host: loading the 5
+        # Qwen3-8B BF16 safetensors shards plus CUDA graph compilation
+        # measured ~3-4 minutes end to end (see the content-pipeline
+        # runtime checkpoint that surfaced this). 300s gives real margin
+        # without approaching CODER's much larger model's 1200s budget.
         "HERMES": ("ai-hermes-vllm", "http://ai-hermes-vllm:8000/v1/models",
-                   "GPU_HERMES_READY_TIMEOUT_SEC", 120),
+                   "GPU_HERMES_READY_TIMEOUT_SEC", 300),
         "CODER": ("ai-code-vllm", "http://ai-code-vllm:8000/v1/models",
                   "GPU_CODER_READY_TIMEOUT_SEC", 1200),
         "VISION": ("ai-vision", "http://ai-vision:8000/v1/models",

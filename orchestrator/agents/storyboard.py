@@ -10,7 +10,14 @@ from . import register
 from .base import make_agent
 
 agent = make_agent(
-    model_name="local-llm",
+    model_name="local-hermes",
+    # local-hermes's shared LiteLLM route caps output at 2048 tokens
+    # (fine for prose, but a storyboard's JSON overhead -- field names,
+    # visual_prompt sentences, one object per scene -- routinely exceeds
+    # that for anything past a handful of scenes, producing truncated,
+    # unparseable JSON instead of a clean error). Override per-agent
+    # rather than raising the shared model's cap for every other caller.
+    model_settings={"max_tokens": 4096},
     system_prompt=(
         "You turn a finished video narration script into a storyboard. "
         "Split the script into scenes of roughly 5-15 seconds of "

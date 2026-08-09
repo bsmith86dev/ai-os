@@ -116,7 +116,7 @@ def test_acquire_unknown_lane_raises_value_error():
             ("stop", "ai-code-vllm"), ("stop", "ai-vision"),
             ("stop", "ai-comfyui"), ("stop", "hunyuanvideo"),
             ("stop", "ai-tts-clone"), ("start", "ai-hermes-vllm"),
-            ("wait", "ai-hermes-vllm", "http://ai-hermes-vllm:8000/v1/models", 120),
+            ("wait", "ai-hermes-vllm", "http://ai-hermes-vllm:8000/v1/models", 300),
         ]),
         ("CODER", [
             ("stop", "ai-hermes-vllm"), ("stop", "ai-vision"),

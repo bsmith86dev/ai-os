@@ -550,9 +550,21 @@ async def run_agent(name: str, req: AgentRunRequest):
     if agent is None:
         raise HTTPException(404, f"agent not registered: {name!r}")
 
+    # Agents built via make_agent() carry their configured model on
+    # agent.model.model_name. Route through the same lane mapping the
+    # chat-completions path uses so a GPU-backed agent model (e.g.
+    # local-hermes) evicts/starts the right vLLM service before running,
+    # instead of silently falling back to whatever's already active. This
+    # was previously missing here (unlike _chat_dispatch's route()), so
+    # any agent on a GPU lane would either hit a stopped service or, if
+    # its model_name happened to fall through to "local-llm", would run
+    # on Ollama's CPU-only lane regardless of what it was configured for.
+    _, gpu_lane = select_model_route(getattr(agent.model, "model_name", ""))
+
     t0 = time.perf_counter()
     try:
-        result = await agent.run(req.input)
+        with gpu.acquire(gpu_lane):
+            result = await agent.run(req.input)
     except PermissionDenied as e:
         log_event("agent_permission_denied", agent=name, reason=str(e))
         raise HTTPException(403, f"permission denied: {e}")

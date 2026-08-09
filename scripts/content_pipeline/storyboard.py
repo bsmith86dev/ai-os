@@ -7,7 +7,7 @@ import json
 
 import requests
 
-_TIMEOUT = 180
+_TIMEOUT = 600
 _REQUIRED_SCENE_KEYS = {"index", "narration_text", "visual_prompt", "media_type", "duration_hint_seconds"}
 _VALID_MEDIA_TYPES = {"image", "video"}
 
