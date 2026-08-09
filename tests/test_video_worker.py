@@ -1660,14 +1660,19 @@ def test_consumer_acks_if_and_only_if_terminal_status_is_durable(
 
 
 class ImageLifecycleHttp(FakeWorkerHttp):
-    def __init__(self):
+    def __init__(self, prompt_payload=None):
         super().__init__()
         self.prompts = []
+        self.prompt_payload = (
+            {"prompt_id": "image-prompt-1"}
+            if prompt_payload is None
+            else prompt_payload
+        )
 
     def post(self, url, **kwargs):
         if url.endswith("/prompt"):
             self.prompts.append(kwargs["json"])
-            return FakeResponse({"prompt_id": "image-prompt-1"})
+            return FakeResponse(self.prompt_payload)
         return super().post(url, **kwargs)
 
     def get(self, url, **_kwargs):
@@ -1691,6 +1696,38 @@ class ImageLifecycleHttp(FakeWorkerHttp):
         )
 
 
+def test_image_rejection_returns_bounded_node_error_detail(monkeypatch, tmp_path):
+    detail = "bad sampler " + "x" * 600
+    http = ImageLifecycleHttp({"node_errors": {"3": detail}})
+    (tmp_path / "sd15_txt2img.json").write_text(
+        json.dumps(
+            {
+                "2": {"inputs": {"text": "placeholder"}},
+                "5": {"inputs": {"seed": 0}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(worker, "requests", http)
+    monkeypatch.setattr(worker, "WORKFLOWS_DIR", tmp_path)
+
+    result = run(
+        worker.process_image_job(
+            make_state(None),
+            str(uuid.uuid4()),
+            {
+                "prompt": "a still lake",
+                "workflow": "sd15_txt2img.json",
+                "seed": 17,
+            },
+            "lease-1",
+        )
+    )
+
+    assert "bad sampler" in result["error"]
+    assert len(result["error"]) == 500
+
+
 def test_image_job_retains_result_contract_and_prompt_heartbeat_cleanup(
     monkeypatch, tmp_path
 ):
@@ -1712,6 +1749,8 @@ def test_image_job_retains_result_contract_and_prompt_heartbeat_cleanup(
     )
     monkeypatch.setattr(worker, "requests", http)
     monkeypatch.setattr(worker, "WORKFLOWS_DIR", tmp_path)
+    host_output_root = tmp_path / "host-output"
+    monkeypatch.setattr(worker, "COMFY_OUTPUT_HOST_DIR", str(host_output_root))
 
     durable = run(
         asyncio.wait_for(worker.process_job(make_state(kv), job_id), timeout=0.2)
@@ -1724,7 +1763,7 @@ def test_image_job_retains_result_contract_and_prompt_heartbeat_cleanup(
         "workflow": "sd15_txt2img.json",
         "seed": 17,
         "files": ["still image.png"],
-        "host_paths": ["data/comfyui/ComfyUI/output/renders/still image.png"],
+        "host_paths": [str(host_output_root / "renders" / "still image.png")],
         "view_urls": [
             "http://127.0.0.1:8001/v1/images/view?filename=still image.png&subfolder=renders&type=output"
         ],

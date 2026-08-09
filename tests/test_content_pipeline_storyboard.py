@@ -90,6 +90,7 @@ def test_generate_storyboard_posts_script_and_parses_response(monkeypatch):
     def fake_post(url, json, timeout):
         captured["url"] = url
         captured["input"] = json["input"]
+        captured["timeout"] = timeout
         return SimpleNamespace(
             raise_for_status=lambda: None,
             json=lambda: {"output": __import__("json").dumps(_VALID_SCENES)},
@@ -101,4 +102,5 @@ def test_generate_storyboard_posts_script_and_parses_response(monkeypatch):
 
     assert captured["url"] == "http://127.0.0.1:8001/v1/agents/storyboard/run"
     assert captured["input"] == "final script text"
+    assert captured["timeout"] == 600
     assert len(scenes) == 2

@@ -20,9 +20,11 @@ def test_run_script_chain_calls_agents_in_order_and_persists_each_stage(tmp_path
     db.create_run(conn, "run-1", "Pi-hole 6 Released", "tech-ai-news")
 
     calls = []
+    captured_timeouts = []
 
     def fake_post(url, json, timeout):
         calls.append((url, json["input"]))
+        captured_timeouts.append(timeout)
         name = url.rsplit("/", 2)[1]
         outputs = {
             "script-outline": "1. intro\n2. body",
@@ -50,6 +52,7 @@ def test_run_script_chain_calls_agents_in_order_and_persists_each_stage(tmp_path
     assert "source text" in calls[0][1]
     assert "1. intro" in calls[1][1]  # expand sees the outline
     assert calls[2][1] == "Full draft prose."  # polish sees only the draft
+    assert captured_timeouts == [600, 600, 600]
 
     assert db.get_script_stage(conn, "run-1", "outline") == "1. intro\n2. body"
     assert db.get_script_stage(conn, "run-1", "expand") == "Full draft prose."

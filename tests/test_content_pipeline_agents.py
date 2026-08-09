@@ -17,6 +17,15 @@ def test_script_and_storyboard_agents_are_registered():
         assert name in AGENTS, f"{name} is not registered in AGENTS"
 
 
+def test_pipeline_agents_use_on_demand_hermes():
+    for name in ("script-outline", "script-expand", "script-polish", "storyboard"):
+        assert AGENTS[name].model.model_name == "local-hermes"
+
+
+def test_storyboard_has_larger_response_budget():
+    assert AGENTS["storyboard"].model_settings == {"max_tokens": 4096}
+
+
 def test_storyboard_system_prompt_demands_json_only():
     agent = AGENTS["storyboard"]
     prompt = agent._system_prompts[0] if hasattr(agent, "_system_prompts") else ""
