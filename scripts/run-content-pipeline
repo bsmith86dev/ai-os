@@ -54,11 +54,19 @@ def _parse_args(argv):
     )
     parser.add_argument("--niche", default="tech-ai-news")
     parser.add_argument("--resume", metavar="RUN_ID", help="Resume an existing run by ID")
+    parser.add_argument(
+        "--max-scenes",
+        type=int,
+        metavar="N",
+        help="Persist only the first N storyboard scenes for a bounded smoke run",
+    )
     args = parser.parse_args(argv)
     if not args.resume and not args.topic:
         parser.error("--topic is required unless --resume is given")
     if len(args.source) > _MAX_SOURCES:
         parser.error(f"at most {_MAX_SOURCES} --source values are supported (got {len(args.source)})")
+    if args.max_scenes is not None and args.max_scenes < 1:
+        parser.error("--max-scenes must be at least 1")
     return args
 
 
@@ -142,12 +150,14 @@ def _run_script_stage(conn, run_id, topic, source_texts):
     return polished
 
 
-def _run_storyboard_stage(conn, run_id, script_text) -> None:
+def _run_storyboard_stage(conn, run_id, script_text, max_scenes=None) -> None:
     run = db.get_run(conn, run_id)
     if run["status"] != "storyboarding":
         return
     print(f"run {run_id} — storyboarding...")
     scenes = storyboard.generate_storyboard(ORCHESTRATOR_BASE, script_text)
+    if max_scenes is not None:
+        scenes = scenes[:max_scenes]
     db.save_scenes(conn, run_id, scenes)
     db.update_run_status(conn, run_id, "generating")
 
@@ -283,6 +293,13 @@ def _log_run_completed_event(conn, run_id, topic, niche, output_path) -> None:
 def main(argv=None) -> int:
     args = _parse_args(argv if argv is not None else sys.argv[1:])
     conn = db.connect()
+    if args.resume and args.max_scenes is not None and db.get_scenes(conn, args.resume):
+        print(
+            f"run {args.resume} already has persisted scenes; "
+            "--max-scenes can only be applied before storyboarding",
+            file=sys.stderr,
+        )
+        return 2
     run_id = _start_or_load_run(conn, args)
     if run_id is None:
         print(f"no such run: {args.resume}", file=sys.stderr)
@@ -296,7 +313,7 @@ def main(argv=None) -> int:
     try:
         source_texts = _run_research_stage(conn, run_id)
         polished = _run_script_stage(conn, run_id, run["topic"], source_texts)
-        _run_storyboard_stage(conn, run_id, polished)
+        _run_storyboard_stage(conn, run_id, polished, args.max_scenes)
         _run_generating_stage(conn, run_id, work_dir)
         output_path, freshly_done = _run_assembling_stage(conn, run_id, work_dir)
     except Exception as exc:

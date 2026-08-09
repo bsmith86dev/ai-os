@@ -601,6 +601,57 @@ def test_successful_run_keeps_local_work_dir_without_archive_stage(monkeypatch, 
     assert not hasattr(driver, "NAS_HOST")
 
 
+def test_max_scenes_rejects_nonpositive_values(driver, capsys):
+    with pytest.raises(SystemExit) as exc:
+        driver._parse_args(["--topic", "Topic", "--max-scenes", "0"])
+    assert exc.value.code == 2
+    assert "--max-scenes must be at least 1" in capsys.readouterr().err
+
+
+def test_new_run_max_scenes_persists_only_requested_prefix(monkeypatch, driver):
+    scenes = [
+        {
+            "index": index,
+            "narration_text": f"Scene {index}",
+            "visual_prompt": f"visual {index}",
+            "media_type": "image",
+            "duration_hint_seconds": 3.0,
+        }
+        for index in range(4)
+    ]
+    _stub_all_stages(monkeypatch, driver, scenes=scenes)
+
+    exit_code = driver.main([
+        "--topic", "Topic", "--source", "local notes", "--max-scenes", "2",
+    ])
+
+    assert exit_code == 0
+    conn = db.connect()
+    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
+    assert [row["scene_index"] for row in db.get_scenes(conn, run_id)] == [0, 1]
+
+
+def test_resume_rejects_max_scenes_after_scenes_exist_without_mutation(driver, capsys):
+    conn = db.connect()
+    run_id = "existing-scenes"
+    db.create_run(conn, run_id, "Topic", "tech-ai-news")
+    db.save_scenes(conn, run_id, [{
+        "index": 0,
+        "narration_text": "Keep me",
+        "visual_prompt": "still here",
+        "media_type": "image",
+        "duration_hint_seconds": 3.0,
+    }])
+    db.update_run_status(conn, run_id, "generating")
+
+    exit_code = driver.main(["--resume", run_id, "--max-scenes", "1"])
+
+    assert exit_code == 2
+    assert db.get_run(conn, run_id)["status"] == "generating"
+    assert len(db.get_scenes(conn, run_id)) == 1
+    assert "already has persisted scenes" in capsys.readouterr().err
+
+
 # --- Item C (M7): events.jsonl summary-event hook ----------------------
 
 def test_completed_run_appends_one_summary_event_to_events_jsonl(monkeypatch, driver, tmp_path):
