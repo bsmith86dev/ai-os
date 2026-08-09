@@ -631,6 +631,53 @@ def test_new_run_max_scenes_persists_only_requested_prefix(monkeypatch, driver):
     assert [row["scene_index"] for row in db.get_scenes(conn, run_id)] == [0, 1]
 
 
+def test_new_run_without_max_scenes_persists_full_storyboard(monkeypatch, driver):
+    scenes = [
+        {
+            "index": index,
+            "narration_text": f"Scene {index}",
+            "visual_prompt": f"visual {index}",
+            "media_type": "image",
+            "duration_hint_seconds": 3.0,
+        }
+        for index in range(4)
+    ]
+    _stub_all_stages(monkeypatch, driver, scenes=scenes)
+
+    exit_code = driver.main(["--topic", "Topic", "--source", "local notes"])
+
+    assert exit_code == 0
+    conn = db.connect()
+    run_id = conn.execute("SELECT id FROM runs").fetchone()["id"]
+    assert [row["scene_index"] for row in db.get_scenes(conn, run_id)] == [0, 1, 2, 3]
+
+
+def test_resume_max_scenes_before_storyboarding_persists_requested_prefix(monkeypatch, driver):
+    scenes = [
+        {
+            "index": index,
+            "narration_text": f"Scene {index}",
+            "visual_prompt": f"visual {index}",
+            "media_type": "image",
+            "duration_hint_seconds": 3.0,
+        }
+        for index in range(4)
+    ]
+    _stub_all_stages(monkeypatch, driver, scenes=scenes)
+    conn = db.connect()
+    run_id = "pre-storyboard"
+    db.create_run(conn, run_id, "Topic", "tech-ai-news")
+    db.add_source(conn, run_id, 0, "local notes")
+    db.save_source_cleaned_text(conn, run_id, 0, "source text")
+    db.save_script_stage(conn, run_id, "polish", "polished script")
+    db.update_run_status(conn, run_id, "storyboarding")
+
+    exit_code = driver.main(["--resume", run_id, "--max-scenes", "2"])
+
+    assert exit_code == 0
+    assert [row["scene_index"] for row in db.get_scenes(conn, run_id)] == [0, 1]
+
+
 def test_resume_rejects_max_scenes_after_scenes_exist_without_mutation(driver, capsys):
     conn = db.connect()
     run_id = "existing-scenes"
