@@ -727,11 +727,11 @@ docker ps --format '{{.Names}}' | grep -E \
 
 Expected: no protected runtime path is tracked and no heavy GPU service was started by Tasks 1-5.
 
-- [ ] **Step 5: Show the complete remaining docs/plan diff and wait for acknowledgment**
+- [x] **Step 5: Show the complete remaining docs/plan diff and wait for acknowledgment**
 
 Do not stage until the user has read the four files.
 
-- [ ] **Step 6: Stage exact acknowledged docs and commit**
+- [x] **Step 6: Stage exact acknowledged docs and commit**
 
 ```bash
 git add -- \
