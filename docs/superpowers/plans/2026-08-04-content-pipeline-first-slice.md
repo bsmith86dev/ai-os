@@ -1,5 +1,12 @@
 # Content Pipeline First Slice Implementation Plan
 
+> **Implementation status (2026-08-09):** The first-slice code landed in
+> `838507c` with follow-up corrections in `443177d` and `7566f59`. The
+> unchecked boxes below preserve the original prescribed sequence; they are
+> not a claim that the code is absent. Current stabilization and runtime-proof
+> work is tracked in
+> `docs/superpowers/plans/2026-08-09-content-pipeline-stabilization.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Turn a manually-supplied topic + 1-3 sources into one finished

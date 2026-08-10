@@ -57,7 +57,7 @@
 - Produces: a repository test that reads Git's index modes and requires `100755` for critical operator entry points.
 - Preserves: file bytes for every mode-repaired path.
 
-- [ ] **Step 1: Write the failing executable-contract test**
+- [x] **Step 1: Write the failing executable-contract test**
 
 Create `tests/test_executable_contract.py`:
 
@@ -96,7 +96,7 @@ def test_operator_entrypoints_are_tracked_executable():
     assert modes == {path: "100755" for path in EXECUTABLE_ENTRYPOINTS}
 ```
 
-- [ ] **Step 2: Run the test and verify RED**
+- [x] **Step 2: Run the test and verify RED**
 
 Run:
 
@@ -106,7 +106,7 @@ python3 -m pytest -q tests/test_executable_contract.py
 
 Expected: FAIL because commit `7566f59` records the guarded scripts as `100644`.
 
-- [ ] **Step 3: Show the test diff and the complete mode-only working-tree diff**
+- [x] **Step 3: Show the test diff and the complete mode-only working-tree diff**
 
 Run:
 
@@ -118,7 +118,7 @@ git diff --numstat
 
 Expected: the test file plus only `100644 => 100755` mode changes; `git diff --numstat` reports `0 0` for every mode-only path. Wait for user acknowledgment before the next step.
 
-- [ ] **Step 4: Stage the exact mode repairs and test using WSL Git**
+- [x] **Step 4: Stage the exact mode repairs and test using WSL Git**
 
 Run the following only after acknowledgment:
 
@@ -194,7 +194,7 @@ git add --chmod=+x -- \
 git add -- tests/test_executable_contract.py
 ```
 
-- [ ] **Step 5: Verify GREEN and inspect the staged scope**
+- [x] **Step 5: Verify GREEN and inspect the staged scope**
 
 Run:
 
@@ -207,7 +207,7 @@ git diff --cached --numstat
 
 Expected: PASS; staged mode changes are all `100644 => 100755`, and every mode-only path reports `0 0` content lines.
 
-- [ ] **Step 6: Commit the permission repair**
+- [x] **Step 6: Commit the permission repair**
 
 ```bash
 git commit -m "fix(repo): restore executable permissions after Windows staging"
@@ -231,7 +231,7 @@ git commit -m "fix(repo): restore executable permissions after Windows staging"
 - Removes: `NAS_HOST`, `NAS_SSH_USER`, `NAS_ARCHIVE_PATH`, `NAS_SSH_IDENTITY_FILE`, `archive_work_dir(...)`, and `_archive_work_dir_if_configured(...)`.
 - Produces: successful completion that always retains `data/content/work/<run-id>/` locally.
 
-- [ ] **Step 1: Replace NAS behavior tests with a failing local-retention contract**
+- [x] **Step 1: Replace NAS behavior tests with a failing local-retention contract**
 
 In `tests/test_run_content_pipeline.py`:
 
@@ -255,7 +255,7 @@ def test_successful_run_keeps_local_work_dir_without_archive_stage(monkeypatch, 
 
 Do not delete `tests/test_content_pipeline_archive.py` yet; RED must prove the driver still exposes the forbidden automatic archive path.
 
-- [ ] **Step 2: Run the local-retention test and verify RED**
+- [x] **Step 2: Run the local-retention test and verify RED**
 
 Run:
 
@@ -265,7 +265,7 @@ python3 -m pytest -q tests/test_run_content_pipeline.py::test_successful_run_kee
 
 Expected: FAIL because `_archive_work_dir_if_configured` and `NAS_HOST` still exist.
 
-- [ ] **Step 3: Remove the production archive/delete path**
+- [x] **Step 3: Remove the production archive/delete path**
 
 In `scripts/run-content-pipeline`:
 
@@ -294,7 +294,7 @@ Export and retention require a later provenance-complete workflow.
 
 Replace the `NAS archival` subsection in the 2026-08-04 design with a short implementation note that the behavior was withdrawn by the 2026-08-09 stabilization design because it transferred unverified artifacts and deleted local work automatically.
 
-- [ ] **Step 4: Run focused and full safety verification**
+- [x] **Step 4: Run focused and full safety verification**
 
 Run:
 
@@ -310,7 +310,7 @@ git diff --check
 
 Expected: tests PASS; `rg` returns no matches in the active pipeline, environment example, or operator guide. A historical explanation may remain only in the dated design specs.
 
-- [ ] **Step 5: Show the complete Task 2 diff and wait for acknowledgment**
+- [x] **Step 5: Show the complete Task 2 diff and wait for acknowledgment**
 
 Show exactly:
 
@@ -325,7 +325,7 @@ git diff -- \
   docs/superpowers/specs/2026-08-04-content-pipeline-first-slice-design.md
 ```
 
-- [ ] **Step 6: Stage exact acknowledged paths and commit**
+- [x] **Step 6: Stage exact acknowledged paths and commit**
 
 ```bash
 git add -- \
@@ -353,7 +353,7 @@ git commit -m "fix(content-pipeline): keep generated artifacts local"
 - Rejects: any `--resume RUN_ID --max-scenes N` when the run already contains scenes, without changing run or scene state.
 - Preserves: default unlimited/full storyboard behavior when the option is omitted.
 
-- [ ] **Step 1: Add failing argument and behavior tests**
+- [x] **Step 1: Add failing argument and behavior tests**
 
 Add to `tests/test_run_content_pipeline.py`:
 
@@ -408,7 +408,7 @@ def test_resume_rejects_max_scenes_after_scenes_exist_without_mutation(driver, c
     assert "already has persisted scenes" in capsys.readouterr().err
 ```
 
-- [ ] **Step 2: Run the three tests and verify RED**
+- [x] **Step 2: Run the three tests and verify RED**
 
 Run:
 
@@ -421,7 +421,7 @@ python3 -m pytest -q \
 
 Expected: FAIL because `_parse_args` does not recognize `--max-scenes`.
 
-- [ ] **Step 3: Implement the minimal smoke limit**
+- [x] **Step 3: Implement the minimal smoke limit**
 
 In `_parse_args`:
 
@@ -470,7 +470,7 @@ if args.resume and args.max_scenes is not None and db.get_scenes(conn, args.resu
 
 Pass `args.max_scenes` into `_run_storyboard_stage(...)`.
 
-- [ ] **Step 4: Run focused and full driver tests**
+- [x] **Step 4: Run focused and full driver tests**
 
 ```bash
 python3 -m pytest -q tests/test_run_content_pipeline.py
@@ -480,13 +480,13 @@ git diff --check
 
 Expected: PASS.
 
-- [ ] **Step 5: Show the complete Task 3 diff and wait for acknowledgment**
+- [x] **Step 5: Show the complete Task 3 diff and wait for acknowledgment**
 
 ```bash
 git diff -- scripts/run-content-pipeline tests/test_run_content_pipeline.py
 ```
 
-- [ ] **Step 6: Stage exact acknowledged paths and commit**
+- [x] **Step 6: Stage exact acknowledged paths and commit**
 
 ```bash
 git add -- scripts/run-content-pipeline tests/test_run_content_pipeline.py
@@ -513,7 +513,7 @@ git commit -m "feat(content-pipeline): add bounded smoke runs"
 
 The production behavior in this task already landed in `7566f59`; this task adds characterization/regression tests rather than pretending to perform a new RED implementation cycle. If a characterization test fails, stop and use systematic debugging plus test-driven development for that specific defect.
 
-- [ ] **Step 1: Add the agent GPU acquisition tests**
+- [x] **Step 1: Add the agent GPU acquisition tests**
 
 Create `orchestrator/tests/test_agent_gpu_routing.py`:
 
@@ -571,7 +571,7 @@ def test_cpu_agent_runs_inside_cpu_lane(monkeypatch):
     assert events == [("enter", "CPU"), ("run", "hello"), ("exit", "CPU")]
 ```
 
-- [ ] **Step 2: Strengthen content-agent and timeout assertions**
+- [x] **Step 2: Strengthen content-agent and timeout assertions**
 
 Add to `tests/test_content_pipeline_agents.py`:
 
@@ -599,7 +599,7 @@ assert captured["timeout"] == 600
 
 for storyboard generation.
 
-- [ ] **Step 3: Strengthen worker diagnostics without changing its public success shape**
+- [x] **Step 3: Strengthen worker diagnostics without changing its public success shape**
 
 In `tests/test_video_worker.py`, update the existing image rejection case to assert that the returned error contains the bounded ComfyUI `node_errors` detail. In `test_image_job_retains_result_contract_and_prompt_heartbeat_cleanup`, add:
 
@@ -616,7 +616,7 @@ Then change the result assertion's `host_paths` value to:
 
 This uses the existing `ImageLifecycleHttp` fake and does not create a second worker harness.
 
-- [ ] **Step 4: Run focused characterization tests**
+- [x] **Step 4: Run focused characterization tests**
 
 ```bash
 python3 -m pytest -q \
@@ -630,11 +630,11 @@ python3 -m pytest -q \
 
 Expected: PASS against the behavior already landed in `7566f59`.
 
-- [ ] **Step 5: Show the test-only Task 4 diff and wait for acknowledgment**
+- [x] **Step 5: Show the test-only Task 4 diff and wait for acknowledgment**
 
 If production code did not require correction, show only the five test-file diffs. If a test exposed a defect, include the minimal production correction and its RED/GREEN evidence.
 
-- [ ] **Step 6: Stage exact acknowledged paths and commit**
+- [x] **Step 6: Stage exact acknowledged paths and commit**
 
 ```bash
 git add -- \
@@ -659,7 +659,7 @@ git commit -m "test(content-pipeline): cover runtime routing fixes"
 **Interfaces:**
 - Documents: local retention, `--max-scenes`, exact resume behavior, current implementation status, and the separate runtime approval gate.
 
-- [ ] **Step 1: Update operator documentation**
+- [x] **Step 1: Update operator documentation**
 
 In the content-pipeline section of `docs/GETTING_STARTED.md`:
 
@@ -676,7 +676,7 @@ scripts/run-content-pipeline \
 - state that work directories and final videos remain local and are never automatically archived or deleted; and
 - retain the existing `--resume <run-id>` command.
 
-- [ ] **Step 2: Add honest status notes to the dated plans/spec**
+- [x] **Step 2: Add honest status notes to the dated plans/spec**
 
 At the top of `docs/superpowers/plans/2026-08-04-content-pipeline-first-slice.md`, add:
 
@@ -693,7 +693,7 @@ In the 2026-08-09 design, add an implementation note that `7566f59` bundled the 
 
 Check off this stabilization plan's completed steps only after their command output has been observed.
 
-- [ ] **Step 3: Run the complete non-destructive verification suite**
+- [x] **Step 3: Run the complete non-destructive verification suite**
 
 ```bash
 python3 -m pytest -q tests orchestrator/tests
@@ -714,7 +714,7 @@ git diff --check
 
 Expected: all tests and commands exit 0. The launcher test's intentional zero-second timeout diagnostic may appear while the test itself still reports PASS.
 
-- [ ] **Step 4: Verify repository and runtime safety state**
+- [x] **Step 4: Verify repository and runtime safety state**
 
 ```bash
 git status --short --branch

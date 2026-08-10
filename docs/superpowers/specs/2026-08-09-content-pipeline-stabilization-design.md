@@ -1,5 +1,9 @@
 # Content Pipeline Stabilization Design
 
+> **Implementation note (2026-08-09):** Commit `7566f59` bundled this approved
+> design with pre-existing side-work fixes. The stabilization plan validates
+> those fixes forward instead of rewriting that commit.
+
 ## Context
 
 The repository already contains two implemented media layers:

@@ -407,6 +407,19 @@ scripts/run-content-pipeline \
   --source "pasted notes about what changed"
 ```
 
+For a bounded local smoke run, limit the newly generated storyboard before its
+scenes are persisted:
+
+```bash
+scripts/run-content-pipeline \
+  --topic "Why explicit GPU scheduling matters for local AI" \
+  --source "Local AI services share one GPU. Explicit scheduling prevents VRAM contention and stops idle heavy workloads." \
+  --max-scenes 3
+```
+
+`--max-scenes` applies before storyboard persistence. Do not supply it when
+resuming a run that already has persisted scenes.
+
 Prints a `run <id>` line, then each stage as it completes. A long-form
 video generates ~15-30 scenes, each needing a real GPU generation job —
 expect several hours for a full run (see the design spec's GPU-time
@@ -419,9 +432,10 @@ scripts/run-content-pipeline --resume <run-id>
 Output lands at `data/content/output/<run-id>.mp4`; pipeline state is
 inspectable directly in `data/content/pipeline.sqlite`.
 
-Pipeline work files remain under `data/content/work/<run-id>/` after a
-successful run. The first slice never archives, uploads, or deletes them.
-Export and retention require a later provenance-complete workflow.
+Pipeline work directories remain under `data/content/work/<run-id>/`, and
+final videos remain under `data/content/output/`. They stay local and are
+never automatically archived or deleted. Export and retention require a later
+provenance-complete workflow.
 
 ### 5.7 Media-router health (local-only)
 
