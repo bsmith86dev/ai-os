@@ -1,8 +1,10 @@
+import importlib.util
 import subprocess
 import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -313,8 +315,46 @@ def test_heartbeat_removes_expired_lease_without_refreshing_it(monkeypatch):
     assert controller.lease_is_valid("expired-lease") is False
 
 
+def _load_orchestrator_main_with_inert_runtime_dependencies(monkeypatch):
+    memory = ModuleType("memory")
+    for name in (
+        "init_qdrant",
+        "log_event",
+        "recent_turns",
+        "record_turn",
+        "run_fusion",
+        "tail_events",
+        "write_memory",
+    ):
+        setattr(memory, name, lambda *args, **kwargs: None)
+
+    gpu_controller = ModuleType("gpu_controller")
+
+    class InertGPUController:
+        pass
+
+    gpu_controller.GPUTrafficController = InertGPUController
+
+    monkeypatch.setitem(sys.modules, "memory", memory)
+    monkeypatch.setitem(sys.modules, "gpu_controller", gpu_controller)
+
+    module_name = "gpu_controller_endpoint_main"
+    main_path = ORCHESTRATOR_ROOT / "main.py"
+    spec = importlib.util.spec_from_file_location(module_name, main_path)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, module_name, module)
+    spec.loader.exec_module(module)
+
+    assert module.init_qdrant is memory.init_qdrant
+    assert isinstance(module.gpu, InertGPUController)
+    assert not hasattr(module.gpu, "_reaper_thread")
+    return module
+
+
 def test_internal_lease_status_endpoint_uses_read_only_controller_check(monkeypatch):
-    import main as orchestrator_main
+    orchestrator_main = _load_orchestrator_main_with_inert_runtime_dependencies(
+        monkeypatch
+    )
 
     class StatusController:
         def __init__(self):
