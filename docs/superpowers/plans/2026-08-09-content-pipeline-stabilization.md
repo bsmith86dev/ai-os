@@ -754,7 +754,7 @@ git commit -m "docs(content-pipeline): document local smoke workflow"
 - Consumes: the committed Tasks 1-5 branch and existing local model/signing assets.
 - Produces: one local 2-3-scene MP4 plus persisted resumable state and a runtime report.
 
-- [ ] **Step 1: Stop and request explicit runtime authorization**
+- [x] **Step 1: Stop and request explicit runtime authorization**
 
 Ask the user to approve all of the following in one clear checkpoint:
 
@@ -765,7 +765,7 @@ Ask the user to approve all of the following in one clear checkpoint:
 
 Do not proceed on a generic approval that does not name `data/content/`.
 
-- [ ] **Step 2: Run read-only runtime preflight after approval**
+- [x] **Step 2: Run read-only runtime preflight after approval**
 
 ```bash
 ./ai-stack config >/dev/null
@@ -776,7 +776,7 @@ Do not proceed on a generic approval that does not name `data/content/`.
 
 If required models or signing identity are missing, stop and request separate authorization; do not provision or initialize them in this task.
 
-- [ ] **Step 3: Rebuild only reviewed application images and start CPU services**
+- [x] **Step 3: Rebuild only reviewed application images and start CPU services**
 
 ```bash
 ./ai-stack compose build ai-orchestrator ai-job-worker
@@ -787,7 +787,7 @@ If required models or signing identity are missing, stop and request separate au
 
 Do not use `down`, `down -v`, prune, recreate volumes, or rebuild databases.
 
-- [ ] **Step 4: Run the bounded local-only pipeline**
+- [x] **Step 4: Run the bounded local-only pipeline**
 
 Ensure export variables are not passed to the command. Run:
 
@@ -800,7 +800,7 @@ scripts/run-content-pipeline \
 
 Record the printed run ID without printing source contents from the database.
 
-- [ ] **Step 5: Verify local output and GPU invariants**
+- [x] **Step 5: Verify local output and GPU invariants**
 
 Resolve only the newest completed run's output path, then inspect it:
 
@@ -857,7 +857,7 @@ print(json.dumps(dict(row), sort_keys=True))
 PY
 ```
 
-- [ ] **Step 6: Stop heavy GPU workloads and report**
+- [x] **Step 6: Stop heavy GPU workloads and report**
 
 ```bash
 ./ai-stack gpu-stop
