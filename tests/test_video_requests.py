@@ -19,11 +19,12 @@ sys.path.insert(0, str(REPOSITORY_ROOT))
 sys.path.insert(0, str(ORCHESTRATOR_ROOT))
 
 
-import main
 from jobs import Job, JobBus
+from tests.hermetic_orchestrator import load_hermetic_orchestrator_main
 from video_requests import MAX_SEED, normalize_video_params
 
 
+main = load_hermetic_orchestrator_main()
 client = TestClient(main.app, raise_server_exceptions=False)
 
 

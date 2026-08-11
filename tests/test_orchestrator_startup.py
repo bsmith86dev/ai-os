@@ -11,7 +11,10 @@ ORCHESTRATOR_ROOT = REPOSITORY_ROOT / "orchestrator"
 sys.path.insert(0, str(REPOSITORY_ROOT))
 sys.path.insert(0, str(ORCHESTRATOR_ROOT))
 
-import main
+from tests.hermetic_orchestrator import load_hermetic_orchestrator_main
+
+
+main = load_hermetic_orchestrator_main()
 
 
 class RecordingGPU:

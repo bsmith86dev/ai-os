@@ -27,9 +27,10 @@ from safety.video_provenance import (
     VideoProvenanceError,
     process_video,
 )
-import main
+from tests.hermetic_orchestrator import load_hermetic_orchestrator_main
 
 
+main = load_hermetic_orchestrator_main()
 MANIFEST_LABEL = "ai-os.local.video"
 
 

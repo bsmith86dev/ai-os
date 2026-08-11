@@ -9,10 +9,11 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "orchestrator")]
 
-import main
 from orchestrator.image_files import ImageFileUnavailable, open_image_output
+from tests.hermetic_orchestrator import load_hermetic_orchestrator_main
 
 
+main = load_hermetic_orchestrator_main()
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"fake-but-signed-payload"
 
 
