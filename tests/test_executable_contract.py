@@ -11,6 +11,7 @@ EXECUTABLE_ENTRYPOINTS = (
     "scripts/run-content-pipeline",
     "scripts/init-c2pa",
     "scripts/provision-video-models",
+    "scripts/video-status",
     "scripts/ai-gpu-reaper",
     "infra/scripts/preflight.sh",
     "infra/scripts/rotate-secrets.sh",

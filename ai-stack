@@ -102,6 +102,9 @@ Commands:
   video-models <fast|quality|all>
               Download pinned, checksum-verified video models (no GPU).
               fast ~9.8 GB, quality ~18.1 GB, all ~21.24 GB deduplicated.
+  video-status
+              Check fast video models and the C2PA signing identity without
+              Docker, GPU access, network activity, or filesystem changes.
   video-signing-init
               Create the local, self-signed C2PA signing identity used to
               watermark and sign generated video (no GPU, no network).
@@ -115,8 +118,8 @@ Commands:
 EOF
 }
 
-# Provisioning and signing-identity setup need neither Docker nor .env —
-# dispatch them before any preflight check so they never invoke Compose.
+# Provisioning, signing setup, and read-only prerequisite status need neither
+# Docker nor .env. Dispatch them before preflight so they never invoke Compose.
 case "${1:-help}" in
   video-models)
     shift
@@ -125,6 +128,10 @@ case "${1:-help}" in
   video-signing-init)
     shift
     exec "$ROOT_DIR/scripts/init-c2pa" "$@"
+    ;;
+  video-status)
+    shift
+    exec "$ROOT_DIR/scripts/video-status" "$@"
     ;;
 esac
 

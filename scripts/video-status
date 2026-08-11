@@ -1,0 +1,565 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf '%s\n' 'Usage: video-status' >&2
+}
+
+if (( $# != 0 )); then
+  usage
+  exit 2
+fi
+
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+SCRIPT_DIR="${SCRIPT_PATH%/*}"
+[[ "$SCRIPT_DIR" != "$SCRIPT_PATH" ]] || SCRIPT_DIR="."
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
+MODEL_ROOT="${VIDEO_MODEL_ROOT:-$REPO_ROOT/data/comfyui/ComfyUI/models}"
+MODEL_MANIFEST="${VIDEO_MODEL_MANIFEST:-$REPO_ROOT/services/comfyui/video-models.json}"
+C2PA_ROOT="${VIDEO_C2PA_ROOT:-$REPO_ROOT/secrets/c2pa}"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  printf '%s\n' 'INVALID checker:python3 (unavailable)'
+  printf '%s\n' 'NOT READY video prerequisites: fast'
+  exit 1
+fi
+
+exec python3 - "$MODEL_ROOT" "$MODEL_MANIFEST" "$C2PA_ROOT" <<'PYEOF'
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+
+
+model_root = Path(sys.argv[1])
+manifest_path = Path(sys.argv[2])
+c2pa_root = Path(sys.argv[3])
+ready = True
+
+DIRECTORY_FLAGS = (
+    os.O_RDONLY
+    | os.O_DIRECTORY
+    | os.O_CLOEXEC
+    | getattr(os, "O_NOFOLLOW", 0)
+)
+FILE_FLAGS = (
+    os.O_RDONLY
+    | os.O_CLOEXEC
+    | os.O_NONBLOCK
+    | getattr(os, "O_NOFOLLOW", 0)
+)
+IDENTITY_MAX_BYTES = 1024 * 1024
+OPENSSL_TIMEOUT_SECONDS = 2
+REQUIRED_ARTIFACT_FIELDS = {"id", "destination", "bytes", "sha256", "presets"}
+SUPPORTED_PRESETS = {"fast", "quality"}
+
+
+class BoundOpenError(Exception):
+    def __init__(self, reason):
+        self.reason = reason
+
+
+class OpenSSLTimeout(Exception):
+    pass
+
+
+def report(state, label, reason=None):
+    global ready
+    suffix = f" ({reason})" if reason else ""
+    print(f"{state} {label}{suffix}")
+    if state != "OK":
+        ready = False
+
+
+def has_terminal_control(value):
+    return any(ord(character) < 0x20 or 0x7F <= ord(character) <= 0x9F for character in value)
+
+
+def valid_artifact_id(value):
+    return (
+        isinstance(value, str)
+        and not has_terminal_control(value)
+        and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None
+    )
+
+
+def safe_destination(value):
+    if (
+        not isinstance(value, str)
+        or not value
+        or "\\" in value
+        or has_terminal_control(value)
+    ):
+        return None
+    destination = PurePosixPath(value)
+    parts = destination.parts
+    if destination.is_absolute() or not parts or any(part in ("", ".", "..") for part in parts):
+        return None
+    return parts
+
+
+def load_manifest():
+    try:
+        with manifest_path.open("r", encoding="utf-8") as source:
+            manifest = json.load(source)
+        artifacts = manifest["artifacts"]
+        if not isinstance(artifacts, list):
+            raise ValueError
+    except (OSError, UnicodeError, ValueError, KeyError, TypeError):
+        report("INVALID", "manifest:video-models.json", "unreadable")
+        return []
+
+    validated = []
+    seen_ids = set()
+    seen_destinations = set()
+    for index, artifact in enumerate(artifacts):
+        entry_label = f"manifest:entry-{index}"
+        if not isinstance(artifact, dict):
+            report("INVALID", entry_label, "schema")
+            continue
+        if not REQUIRED_ARTIFACT_FIELDS.issubset(artifact):
+            report("INVALID", entry_label, "schema")
+            continue
+
+        artifact_id = artifact["id"]
+        if not valid_artifact_id(artifact_id):
+            report("INVALID", entry_label, "schema")
+            continue
+        parts = safe_destination(artifact["destination"])
+        if parts is None:
+            report("INVALID", f"model:{artifact_id}", "unsafe-destination")
+            continue
+        destination = "/".join(parts)
+        expected_bytes = artifact["bytes"]
+        expected_sha256 = artifact["sha256"]
+        presets = artifact["presets"]
+        schema_valid = (
+            isinstance(expected_bytes, int)
+            and not isinstance(expected_bytes, bool)
+            and expected_bytes >= 0
+            and isinstance(expected_sha256, str)
+            and re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is not None
+            and isinstance(presets, list)
+            and bool(presets)
+            and all(isinstance(preset, str) for preset in presets)
+            and len(set(presets)) == len(presets)
+            and set(presets).issubset(SUPPORTED_PRESETS)
+        )
+        if not schema_valid:
+            report("INVALID", entry_label, "schema")
+            continue
+
+        duplicate = False
+        if artifact_id in seen_ids:
+            report("INVALID", entry_label, "duplicate-id")
+            duplicate = True
+        if destination in seen_destinations:
+            report("INVALID", entry_label, "duplicate-destination")
+            duplicate = True
+        seen_ids.add(artifact_id)
+        seen_destinations.add(destination)
+        if duplicate:
+            continue
+        validated.append(
+            {
+                "id": artifact_id,
+                "destination": destination,
+                "parts": parts,
+                "bytes": expected_bytes,
+                "sha256": expected_sha256,
+                "presets": presets,
+            }
+        )
+    return validated
+
+
+def classify_relative_entry(directory_fd, name, expect_directory):
+    try:
+        metadata = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unreadable"
+    if stat.S_ISLNK(metadata.st_mode):
+        return "symlink"
+    expected = stat.S_ISDIR(metadata.st_mode) if expect_directory else stat.S_ISREG(metadata.st_mode)
+    return "unreadable" if expected else "type"
+
+
+def open_beneath(root_fd, parts):
+    directory_fd = os.dup(root_fd)
+    try:
+        for index, part in enumerate(parts):
+            final = index == len(parts) - 1
+            flags = FILE_FLAGS if final else DIRECTORY_FLAGS
+            try:
+                opened_fd = os.open(part, flags, dir_fd=directory_fd)
+            except OSError:
+                reason = classify_relative_entry(directory_fd, part, not final)
+                raise BoundOpenError(reason)
+            if final:
+                return opened_fd
+            os.close(directory_fd)
+            directory_fd = opened_fd
+    finally:
+        os.close(directory_fd)
+    raise BoundOpenError("unreadable")
+
+
+def sha256_held_file(file_fd):
+    digest = hashlib.sha256()
+    os.lseek(file_fd, 0, os.SEEK_SET)
+    while True:
+        chunk = os.read(file_fd, 1024 * 1024)
+        if not chunk:
+            return digest.hexdigest()
+        digest.update(chunk)
+
+
+def report_model_root_failure(selected, reason):
+    state = "MISSING" if reason == "missing" else "INVALID"
+    for artifact in selected:
+        label = f"model:{artifact['id']} {artifact['destination']}"
+        report(state, label, None if state == "MISSING" else reason)
+
+
+def check_models():
+    artifacts = load_manifest()
+    selected = sorted(
+        (artifact for artifact in artifacts if "fast" in artifact["presets"]),
+        key=lambda artifact: artifact["id"],
+    )
+    if not selected:
+        report("INVALID", "manifest:fast", "empty")
+        return
+
+    try:
+        root_fd = os.open(model_root, DIRECTORY_FLAGS)
+    except FileNotFoundError:
+        report_model_root_failure(selected, "missing")
+        return
+    except OSError:
+        try:
+            metadata = model_root.lstat()
+            reason = "symlink" if stat.S_ISLNK(metadata.st_mode) else "type"
+        except OSError:
+            reason = "unreadable"
+        report_model_root_failure(selected, reason)
+        return
+
+    try:
+        for artifact in selected:
+            label = f"model:{artifact['id']} {artifact['destination']}"
+            try:
+                file_fd = open_beneath(root_fd, artifact["parts"])
+            except BoundOpenError as error:
+                state = "MISSING" if error.reason == "missing" else "INVALID"
+                report(state, label, None if state == "MISSING" else error.reason)
+                continue
+            try:
+                metadata = os.fstat(file_fd)
+                if not stat.S_ISREG(metadata.st_mode):
+                    report("INVALID", label, "type")
+                    continue
+                if metadata.st_size != artifact["bytes"]:
+                    report("INVALID", label, "size")
+                    continue
+                actual_sha256 = sha256_held_file(file_fd)
+            except OSError:
+                report("INVALID", label, "unreadable")
+                continue
+            finally:
+                os.close(file_fd)
+            if actual_sha256 != artifact["sha256"]:
+                report("INVALID", label, "checksum")
+                continue
+            report("OK", label)
+    finally:
+        os.close(root_fd)
+
+
+def snapshot_held_file(file_fd):
+    before = os.fstat(file_fd)
+    if before.st_size > IDENTITY_MAX_BYTES:
+        raise OSError
+    os.lseek(file_fd, 0, os.SEEK_SET)
+    chunks = []
+    remaining = IDENTITY_MAX_BYTES + 1
+    while remaining:
+        chunk = os.read(file_fd, min(65536, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    content = b"".join(chunks)
+    after = os.fstat(file_fd)
+    stable_fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
+    if len(content) > IDENTITY_MAX_BYTES or any(
+        getattr(before, field) != getattr(after, field) for field in stable_fields
+    ):
+        raise OSError
+    return content
+
+
+def open_identity_snapshots():
+    if c2pa_root.is_symlink():
+        report("INVALID", "signing:root", "symlink")
+        return None
+    try:
+        root_fd = os.open(c2pa_root, DIRECTORY_FLAGS)
+    except FileNotFoundError:
+        report("MISSING", "signing:root")
+        return None
+    except OSError:
+        try:
+            metadata = c2pa_root.lstat()
+            reason = "symlink" if stat.S_ISLNK(metadata.st_mode) else "type"
+        except OSError:
+            reason = "unreadable"
+        report("INVALID", "signing:root", reason)
+        return None
+
+    snapshots = {}
+    structural_ok = True
+    try:
+        root_metadata = os.fstat(root_fd)
+        if stat.S_IMODE(root_metadata.st_mode) & 0o077:
+            report("INVALID", "signing:root", "permissions")
+            structural_ok = False
+        else:
+            report("OK", "signing:root")
+
+        for name in ("private-key.pem", "certificate.pem", "root-certificate.pem"):
+            label = f"signing:{name}"
+            try:
+                file_fd = os.open(name, FILE_FLAGS, dir_fd=root_fd)
+            except OSError:
+                reason = classify_relative_entry(root_fd, name, False)
+                state = "MISSING" if reason == "missing" else "INVALID"
+                report(state, label, None if state == "MISSING" else reason)
+                structural_ok = False
+                continue
+            try:
+                metadata = os.fstat(file_fd)
+                if not stat.S_ISREG(metadata.st_mode):
+                    report("INVALID", label, "type")
+                    structural_ok = False
+                    continue
+                if name == "private-key.pem" and stat.S_IMODE(metadata.st_mode) & 0o077:
+                    report("INVALID", label, "permissions")
+                    structural_ok = False
+                    continue
+                snapshots[name] = snapshot_held_file(file_fd)
+                report("OK", label)
+            except OSError:
+                report("INVALID", label, "unreadable")
+                structural_ok = False
+            finally:
+                os.close(file_fd)
+    finally:
+        os.close(root_fd)
+    return snapshots if structural_ok else None
+
+
+def create_sealed_memfd(name, content):
+    flags = os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING
+    file_fd = os.memfd_create(f"video-status-{name}", flags)
+    try:
+        offset = 0
+        while offset < len(content):
+            offset += os.write(file_fd, content[offset:])
+        os.lseek(file_fd, 0, os.SEEK_SET)
+        seals = fcntl.F_SEAL_SEAL | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
+        fcntl.fcntl(file_fd, fcntl.F_ADD_SEALS, seals)
+        return file_fd
+    except Exception:
+        os.close(file_fd)
+        raise
+
+
+def openssl_run(openssl, arguments, input_data=None, pass_fds=()):
+    stdin = subprocess.PIPE if input_data is not None else subprocess.DEVNULL
+    try:
+        process = subprocess.Popen(
+            [openssl, *arguments],
+            stdin=stdin,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            pass_fds=pass_fds,
+            start_new_session=True,
+        )
+    except OSError:
+        return None
+    try:
+        stdout, _ = process.communicate(input_data, timeout=OPENSSL_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate()
+        raise OpenSSLTimeout from error
+    return subprocess.CompletedProcess(arguments, process.returncode, stdout, b"")
+
+
+def successful(result):
+    return result is not None and result.returncode == 0
+
+
+def public_key(openssl, source_type, source, pass_fds):
+    if source_type == "key":
+        arguments = ["pkey", "-in", source, "-passin", "pass:", "-pubout"]
+    else:
+        arguments = ["x509", "-in", source, "-pubkey", "-noout"]
+    result = openssl_run(openssl, arguments, pass_fds=pass_fds)
+    return result.stdout if successful(result) else None
+
+
+def public_key_details(openssl, public_pem):
+    if public_pem is None:
+        return None, None
+    details = openssl_run(openssl, ["pkey", "-pubin", "-text", "-noout"], public_pem)
+    der = openssl_run(openssl, ["pkey", "-pubin", "-outform", "DER"], public_pem)
+    if not successful(details) or not successful(der):
+        return None, None
+    return details.stdout, der.stdout
+
+
+def is_p256(details):
+    return details is not None and (
+        b"ASN1 OID: prime256v1" in details or b"NIST CURVE: P-256" in details
+    )
+
+
+def validate_identity(openssl, snapshots):
+    memfds = {}
+    try:
+        for name, content in snapshots.items():
+            memfds[name] = create_sealed_memfd(name, content)
+    except (AttributeError, OSError):
+        for file_fd in memfds.values():
+            os.close(file_fd)
+        report("INVALID", "signing:identity", "snapshot")
+        return
+
+    try:
+        paths = {name: f"/proc/self/fd/{file_fd}" for name, file_fd in memfds.items()}
+        inherited_fds = tuple(memfds.values())
+        key = paths["private-key.pem"]
+        cert = paths["certificate.pem"]
+        root_cert = paths["root-certificate.pem"]
+        try:
+            parse_checks = (
+                openssl_run(
+                    openssl,
+                    ["pkey", "-in", key, "-passin", "pass:", "-noout", "-check"],
+                    pass_fds=inherited_fds,
+                ),
+                openssl_run(openssl, ["x509", "-in", cert, "-noout"], pass_fds=inherited_fds),
+                openssl_run(
+                    openssl, ["x509", "-in", root_cert, "-noout"], pass_fds=inherited_fds
+                ),
+            )
+            if not all(successful(result) for result in parse_checks):
+                report("INVALID", "signing:identity", "malformed")
+                return
+            validity_checks = (
+                openssl_run(
+                    openssl,
+                    ["x509", "-in", cert, "-noout", "-checkend", "0"],
+                    pass_fds=inherited_fds,
+                ),
+                openssl_run(
+                    openssl,
+                    ["x509", "-in", root_cert, "-noout", "-checkend", "0"],
+                    pass_fds=inherited_fds,
+                ),
+            )
+            if not all(successful(result) for result in validity_checks):
+                report("INVALID", "signing:identity", "expired")
+                return
+            leaf_der = openssl_run(
+                openssl, ["x509", "-in", cert, "-outform", "DER"], pass_fds=inherited_fds
+            )
+            root_der = openssl_run(
+                openssl,
+                ["x509", "-in", root_cert, "-outform", "DER"],
+                pass_fds=inherited_fds,
+            )
+            if not successful(leaf_der) or not successful(root_der):
+                report("INVALID", "signing:identity", "malformed")
+                return
+            if leaf_der.stdout == root_der.stdout:
+                report("INVALID", "signing:identity", "identical-leaf-root")
+                return
+            root_signature = openssl_run(
+                openssl,
+                ["verify", "-CAfile", root_cert, "-check_ss_sig", root_cert],
+                pass_fds=inherited_fds,
+            )
+            if not successful(root_signature):
+                report("INVALID", "signing:identity", "root-self-signature")
+                return
+
+            key_details, key_der = public_key_details(
+                openssl, public_key(openssl, "key", key, inherited_fds)
+            )
+            cert_details, cert_key_der = public_key_details(
+                openssl, public_key(openssl, "cert", cert, inherited_fds)
+            )
+            root_details, _ = public_key_details(
+                openssl, public_key(openssl, "cert", root_cert, inherited_fds)
+            )
+            if not all(is_p256(details) for details in (key_details, cert_details, root_details)):
+                report("INVALID", "signing:identity", "curve")
+                return
+            if key_der != cert_key_der:
+                report("INVALID", "signing:identity", "key-certificate-mismatch")
+                return
+
+            verify = openssl_run(
+                openssl,
+                ["verify", "-CAfile", root_cert, cert],
+                pass_fds=inherited_fds,
+            )
+            if not successful(verify):
+                report("INVALID", "signing:identity", "unverifiable")
+                return
+            report("OK", "signing:identity")
+        except OpenSSLTimeout:
+            report("INVALID", "signing:identity", "timeout")
+    finally:
+        for file_fd in memfds.values():
+            os.close(file_fd)
+
+
+def check_signing():
+    snapshots = open_identity_snapshots()
+    if snapshots is None:
+        return
+    openssl = shutil.which("openssl")
+    if openssl is None:
+        report("INVALID", "signing:openssl", "unavailable")
+        return
+    validate_identity(openssl, snapshots)
+
+
+try:
+    check_models()
+    check_signing()
+except Exception:
+    report("INVALID", "checker:internal", "failed")
+
+if ready:
+    print("READY video prerequisites: fast")
+    sys.exit(0)
+print("NOT READY video prerequisites: fast")
+sys.exit(1)
+PYEOF

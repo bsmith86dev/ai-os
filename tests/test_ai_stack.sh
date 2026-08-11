@@ -170,6 +170,35 @@ test_video_signing_init_delegates_without_compose() {
   return 0
 }
 
+test_video_status_delegates_before_env_and_docker_preflight() {
+  local isolated_root="$TEST_DIR/video-status-launcher"
+  local status_log="$TEST_DIR/video-status.log"
+  mkdir -p "$isolated_root/scripts"
+  cp "$LAUNCHER" "$isolated_root/ai-stack"
+  cat > "$isolated_root/scripts/video-status" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'video-status' > "$AI_STACK_VIDEO_STATUS_LOG"
+for arg in "$@"; do
+  printf ' %q' "$arg" >> "$AI_STACK_VIDEO_STATUS_LOG"
+done
+printf '\n' >> "$AI_STACK_VIDEO_STATUS_LOG"
+printf 'READY video prerequisites: fast\n'
+EOF
+  chmod +x "$isolated_root/ai-stack" "$isolated_root/scripts/video-status"
+  reset_log
+
+  AI_STACK_VIDEO_STATUS_LOG="$status_log" "$isolated_root/ai-stack" video-status \
+    >/dev/null
+
+  grep -Fx 'video-status' "$status_log" >/dev/null \
+    || fail "video-status did not delegate without arguments"
+  [[ ! -e "$isolated_root/.env" ]] \
+    || fail "isolated launcher unexpectedly has an .env"
+  [[ ! -s "$LOG_FILE" ]] \
+    || fail "video-status must never invoke Docker, curl, or nvidia-smi"
+}
+
 test_profile_commands_start_only_their_service_group() {
   local command profile services
   while IFS='|' read -r command profile services; do
@@ -206,6 +235,7 @@ test_video_readiness_failure_prevents_worker_start
 test_video_models_delegates_to_provisioner_without_compose
 test_video_models_rejects_invalid_argument_without_writing_anything
 test_video_signing_init_delegates_without_compose
+test_video_status_delegates_before_env_and_docker_preflight
 test_profile_commands_start_only_their_service_group
 test_gpu_stop_is_non_destructive
 test_compatibility_shim_reaches_launcher

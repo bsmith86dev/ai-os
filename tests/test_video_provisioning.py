@@ -11,10 +11,12 @@ import os
 import re
 import shutil
 import socketserver
+import ssl
 import stat
 import subprocess
 import sys
 import threading
+import time
 from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 
@@ -23,12 +25,13 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROVISION_SCRIPT = REPO_ROOT / "scripts" / "provision-video-models"
 INIT_C2PA_SCRIPT = REPO_ROOT / "scripts" / "init-c2pa"
+VIDEO_STATUS_SCRIPT = REPO_ROOT / "scripts" / "video-status"
 MANIFEST_PATH = REPO_ROOT / "services" / "comfyui" / "video-models.json"
 
 BASH = shutil.which("bash")
 
 
-def run(script, args, *, env_overrides=None, path_override=None):
+def run(script, args, *, env_overrides=None, path_override=None, timeout=30):
     env = dict(os.environ)
     if path_override is not None:
         env["PATH"] = path_override
@@ -39,7 +42,7 @@ def run(script, args, *, env_overrides=None, path_override=None):
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=timeout,
     )
 
 
@@ -114,6 +117,172 @@ def _put_fixture_artifact(source_root, repo, revision, source, content: bytes):
 
 def _write_manifest(path, artifacts):
     path.write_text(json.dumps({"artifacts": artifacts}), encoding="utf-8")
+
+
+def _status_artifact(artifact_id, destination, content, presets):
+    return {
+        "id": artifact_id,
+        "destination": destination,
+        "bytes": len(content),
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "presets": presets,
+    }
+
+
+def _prepare_video_status_fixture(tmp_path):
+    model_root = tmp_path / "models"
+    model_root.mkdir()
+    content_by_id = {
+        "shared-text-encoder": b"fixture shared encoder",
+        "fast-diffusion": b"fixture fast diffusion",
+        "fast-vae": b"fixture fast vae",
+        "quality-diffusion": b"fixture quality diffusion",
+    }
+    artifacts = [
+        _status_artifact(
+            "shared-text-encoder",
+            "text_encoders/shared.bin",
+            content_by_id["shared-text-encoder"],
+            ["fast", "quality"],
+        ),
+        _status_artifact(
+            "fast-diffusion",
+            "diffusion_models/fast.bin",
+            content_by_id["fast-diffusion"],
+            ["fast"],
+        ),
+        _status_artifact(
+            "fast-vae",
+            "vae/fast.bin",
+            content_by_id["fast-vae"],
+            ["fast"],
+        ),
+        _status_artifact(
+            "quality-diffusion",
+            "diffusion_models/quality.bin",
+            content_by_id["quality-diffusion"],
+            ["quality"],
+        ),
+    ]
+    for artifact in artifacts:
+        if "fast" not in artifact["presets"]:
+            continue
+        target = model_root / artifact["destination"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content_by_id[artifact["id"]])
+
+    manifest_path = tmp_path / "video-models.json"
+    _write_manifest(manifest_path, artifacts)
+    c2pa_root = tmp_path / "c2pa"
+    init = run(
+        INIT_C2PA_SCRIPT,
+        [],
+        env_overrides={"VIDEO_C2PA_ROOT": str(c2pa_root)},
+    )
+    assert init.returncode == 0, init.stderr
+
+    return {
+        "artifacts": artifacts,
+        "content_by_id": content_by_id,
+        "manifest_path": manifest_path,
+        "model_root": model_root,
+        "c2pa_root": c2pa_root,
+        "env": {
+            "VIDEO_MODEL_ROOT": str(model_root),
+            "VIDEO_MODEL_MANIFEST": str(manifest_path),
+            "VIDEO_C2PA_ROOT": str(c2pa_root),
+        },
+    }
+
+
+def _run_video_status(
+    fixture, *, args=None, path_override=None, extra_env=None, timeout=30
+):
+    env = dict(fixture["env"])
+    if extra_env:
+        env.update(extra_env)
+    return run(
+        VIDEO_STATUS_SCRIPT,
+        args or [],
+        env_overrides=env,
+        path_override=path_override,
+        timeout=timeout,
+    )
+
+
+def _snapshot_tree(root):
+    snapshot = {}
+    for path in sorted(root.rglob("*")):
+        metadata = path.lstat()
+        payload = path.read_bytes() if path.is_file() and not path.is_symlink() else None
+        snapshot[str(path.relative_to(root))] = (
+            stat.S_IMODE(metadata.st_mode),
+            metadata.st_size,
+            metadata.st_mtime_ns,
+            payload,
+        )
+    return snapshot
+
+
+def _generate_test_identity(root, curve):
+    """Generate an otherwise-valid local chain for negative crypto fixtures."""
+    work = root.parent / f"{root.name}-fixture"
+    root.mkdir(mode=0o700)
+    work.mkdir(mode=0o700)
+    root_key = work / "root-key.pem"
+    root_cert = root / "root-certificate.pem"
+    key = root / "private-key.pem"
+    csr = work / "leaf.csr"
+    cert = root / "certificate.pem"
+    ext = work / "leaf.ext"
+    ext.write_text(
+        "keyUsage=critical,digitalSignature\n"
+        "extendedKeyUsage=emailProtection\n"
+        "basicConstraints=critical,CA:false\n",
+        encoding="utf-8",
+    )
+    commands = [
+        ["openssl", "ecparam", "-name", curve, "-genkey", "-noout", "-out", root_key],
+        [
+            "openssl", "req", "-new", "-x509", "-sha256", "-days", "30",
+            "-key", root_key, "-out", root_cert,
+            "-subj", "/O=ai-os test/CN=test root",
+            "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext", "basicConstraints=critical,CA:true,pathlen:0",
+        ],
+        ["openssl", "ecparam", "-name", curve, "-genkey", "-noout", "-out", key],
+        [
+            "openssl", "req", "-new", "-key", key, "-out", csr,
+            "-subj", "/O=ai-os test/CN=test signer",
+        ],
+        [
+            "openssl", "x509", "-req", "-in", csr, "-CA", root_cert,
+            "-CAkey", root_key, "-CAcreateserial", "-days", "30", "-sha256",
+            "-out", cert, "-extfile", ext,
+        ],
+    ]
+    for command in commands:
+        subprocess.run(
+            [str(part) for part in command],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    root.chmod(0o700)
+    key.chmod(0o600)
+    cert.chmod(0o644)
+    root_cert.chmod(0o644)
+    return root
+
+
+def _limited_openssl_path(tmp_path, script):
+    limited_bin = tmp_path / "limited-openssl-bin"
+    limited_bin.mkdir()
+    (limited_bin / "python3").symlink_to(sys.executable)
+    openssl = limited_bin / "openssl"
+    openssl.write_text(script, encoding="utf-8")
+    openssl.chmod(0o755)
+    return str(limited_bin)
 
 
 # ----------------------------------------------------------------------
@@ -596,3 +765,459 @@ def test_init_c2pa_fails_closed_without_openssl(tmp_path):
     assert result.returncode != 0
     assert "openssl" in result.stderr.lower()
     assert not root.exists() or list(root.iterdir()) == []
+
+
+# ----------------------------------------------------------------------
+# scripts/video-status
+# ----------------------------------------------------------------------
+
+
+def test_video_status_accepts_valid_fast_models_and_signing_identity(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    before = _snapshot_tree(tmp_path)
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "OK model:shared-text-encoder text_encoders/shared.bin" in result.stdout
+    assert "OK signing:identity" in result.stdout
+    assert result.stdout.splitlines()[-1] == "READY video prerequisites: fast"
+    assert result.stderr == ""
+    assert _snapshot_tree(tmp_path) == before
+
+
+def test_video_status_does_not_require_quality_only_artifacts(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    quality = fixture["model_root"] / "diffusion_models" / "quality.bin"
+    assert not quality.exists()
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "quality-diffusion" not in result.stdout
+    assert result.stdout.splitlines()[-1] == "READY video prerequisites: fast"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    [
+        ("non-object", "schema"),
+        ("invalid-presets", "schema"),
+        ("missing-required-field", "schema"),
+        ("duplicate-id", "duplicate-id"),
+        ("duplicate-destination", "duplicate-destination"),
+    ],
+)
+def test_video_status_validates_every_manifest_entry_fail_closed(
+    tmp_path, mutation, reason
+):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    quality_index = next(
+        index
+        for index, artifact in enumerate(fixture["artifacts"])
+        if artifact["id"] == "quality-diffusion"
+    )
+    quality = fixture["artifacts"][quality_index]
+    if mutation == "non-object":
+        fixture["artifacts"][quality_index] = "not-an-object"
+    elif mutation == "invalid-presets":
+        quality["presets"] = "quality"
+    elif mutation == "missing-required-field":
+        quality.pop("sha256")
+    elif mutation == "duplicate-id":
+        quality["id"] = "fast-diffusion"
+    else:
+        quality["destination"] = "diffusion_models/fast.bin"
+    _write_manifest(fixture["manifest_path"], fixture["artifacts"])
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert f"INVALID manifest:entry-{quality_index} ({reason})" in result.stdout
+    assert result.stdout.splitlines()[-1] == "NOT READY video prerequisites: fast"
+
+
+def test_video_status_rejects_terminal_controls_in_manifest_labels(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    artifact = next(a for a in fixture["artifacts"] if a["id"] == "fast-diffusion")
+    artifact["destination"] = "diffusion_models/\tfast\x1b[31m.bin"
+    _write_manifest(fixture["manifest_path"], fixture["artifacts"])
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID model:fast-diffusion (unsafe-destination)" in result.stdout
+    assert "\t" not in result.stdout
+    assert "\x1b" not in result.stdout
+
+
+def test_video_status_reports_missing_roots_without_creating_them(tmp_path):
+    manifest_path = tmp_path / "video-models.json"
+    _write_manifest(
+        manifest_path,
+        [_status_artifact("fast-model", "models/fast.bin", b"expected", ["fast"])],
+    )
+    model_root = tmp_path / "absent-models"
+    c2pa_root = tmp_path / "absent-c2pa"
+    fixture = {
+        "env": {
+            "VIDEO_MODEL_ROOT": str(model_root),
+            "VIDEO_MODEL_MANIFEST": str(manifest_path),
+            "VIDEO_C2PA_ROOT": str(c2pa_root),
+        }
+    }
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "MISSING model:fast-model models/fast.bin" in result.stdout
+    assert "MISSING signing:root" in result.stdout
+    assert result.stdout.splitlines()[-1] == "NOT READY video prerequisites: fast"
+    assert not model_root.exists()
+    assert not c2pa_root.exists()
+
+
+@pytest.mark.parametrize(
+    ("mutation", "reason"),
+    [
+        ("size", "size"),
+        ("checksum", "checksum"),
+        ("symlink", "symlink"),
+        ("nonregular", "type"),
+        ("traversal", "unsafe-destination"),
+    ],
+)
+def test_video_status_rejects_invalid_fast_model_entries(tmp_path, mutation, reason):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    artifact = next(a for a in fixture["artifacts"] if a["id"] == "fast-diffusion")
+    target = fixture["model_root"] / artifact["destination"]
+    if mutation == "size":
+        target.write_bytes(b"wrong-size")
+    elif mutation == "checksum":
+        target.write_bytes(b"x" * artifact["bytes"])
+    elif mutation == "symlink":
+        outside = tmp_path / "outside-fast.bin"
+        outside.write_bytes(fixture["content_by_id"]["fast-diffusion"])
+        target.unlink()
+        target.symlink_to(outside)
+    elif mutation == "nonregular":
+        target.unlink()
+        target.mkdir()
+    else:
+        artifact["destination"] = "../outside-fast.bin"
+        (tmp_path / "outside-fast.bin").write_bytes(
+            fixture["content_by_id"]["fast-diffusion"]
+        )
+        _write_manifest(fixture["manifest_path"], fixture["artifacts"])
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert f"INVALID model:fast-diffusion" in result.stdout
+    assert f"({reason})" in result.stdout
+    assert result.stdout.splitlines()[-1] == "NOT READY video prerequisites: fast"
+
+
+def test_video_status_rejects_symlinked_model_directory_component(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    component = fixture["model_root"] / "diffusion_models"
+    moved = tmp_path / "moved-diffusion-models"
+    component.rename(moved)
+    component.symlink_to(moved, target_is_directory=True)
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID model:fast-diffusion diffusion_models/fast.bin (symlink)" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["private-key.pem", "certificate.pem", "root-certificate.pem"],
+)
+def test_video_status_reports_each_missing_signing_entry(tmp_path, entry):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    (fixture["c2pa_root"] / entry).unlink()
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert f"MISSING signing:{entry}" in result.stdout
+    assert result.stdout.splitlines()[-1] == "NOT READY video prerequisites: fast"
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["private-key.pem", "certificate.pem", "root-certificate.pem"],
+)
+def test_video_status_rejects_symlinked_signing_entries(tmp_path, entry):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    target = fixture["c2pa_root"] / entry
+    outside = tmp_path / f"outside-{entry}"
+    outside.write_bytes(target.read_bytes())
+    target.unlink()
+    target.symlink_to(outside)
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert f"INVALID signing:{entry} (symlink)" in result.stdout
+
+
+def test_video_status_rejects_symlinked_signing_root(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    real_root = fixture["c2pa_root"]
+    linked_root = tmp_path / "linked-c2pa"
+    linked_root.symlink_to(real_root, target_is_directory=True)
+    fixture["env"]["VIDEO_C2PA_ROOT"] = str(linked_root)
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:root (symlink)" in result.stdout
+
+
+def test_video_status_rejects_non_directory_signing_root(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    root_file = tmp_path / "c2pa-file"
+    root_file.write_text("not a directory", encoding="utf-8")
+    fixture["env"]["VIDEO_C2PA_ROOT"] = str(root_file)
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:root (type)" in result.stdout
+
+
+def test_video_status_rejects_insecure_root_and_private_key_permissions(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    fixture["c2pa_root"].chmod(0o755)
+    (fixture["c2pa_root"] / "private-key.pem").chmod(0o644)
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:root (permissions)" in result.stdout
+    assert "INVALID signing:private-key.pem (permissions)" in result.stdout
+
+
+def test_video_status_rejects_non_regular_signing_entry(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    cert = fixture["c2pa_root"] / "certificate.pem"
+    cert.unlink()
+    cert.mkdir()
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:certificate.pem (type)" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["private-key.pem", "certificate.pem", "root-certificate.pem"],
+)
+def test_video_status_rejects_malformed_signing_material_without_leaking_it(
+    tmp_path, entry
+):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    secret_sentinel = "DO-NOT-PRINT-PRIVATE-MATERIAL"
+    (fixture["c2pa_root"] / entry).write_text(secret_sentinel, encoding="utf-8")
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:identity" in result.stdout
+    combined = result.stdout + result.stderr
+    assert secret_sentinel not in combined
+    assert "Could not read" not in combined
+    assert "error:" not in combined.lower()
+
+
+def test_video_status_rejects_encrypted_private_key_noninteractively(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    key = fixture["c2pa_root"] / "private-key.pem"
+    encrypted = tmp_path / "encrypted-private-key.pem"
+    subprocess.run(
+        [
+            "openssl",
+            "pkey",
+            "-in",
+            str(key),
+            "-aes-256-cbc",
+            "-passout",
+            "pass:test-only-password",
+            "-out",
+            str(encrypted),
+        ],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    shutil.copyfile(encrypted, key)
+
+    started = time.monotonic()
+    result = _run_video_status(fixture)
+
+    assert time.monotonic() - started < 5
+    assert result.returncode == 1
+    assert "INVALID signing:identity (malformed)" in result.stdout
+    assert "test-only-password" not in result.stdout + result.stderr
+
+
+def test_video_status_times_out_hanging_openssl_deterministically(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    limited_path = _limited_openssl_path(
+        tmp_path,
+        "#!/bin/sh\n/bin/sleep 10\n",
+    )
+
+    started = time.monotonic()
+    result = _run_video_status(fixture, path_override=limited_path, timeout=5)
+
+    assert time.monotonic() - started < 5
+    assert result.returncode == 1
+    assert "INVALID signing:identity (timeout)" in result.stdout
+    assert result.stdout.splitlines()[-1] == "NOT READY video prerequisites: fast"
+    assert result.stderr == ""
+
+
+def test_video_status_rejects_key_certificate_mismatch(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    second_root = tmp_path / "second-c2pa"
+    second = run(
+        INIT_C2PA_SCRIPT,
+        [],
+        env_overrides={"VIDEO_C2PA_ROOT": str(second_root)},
+    )
+    assert second.returncode == 0, second.stderr
+    shutil.copyfile(second_root / "private-key.pem", fixture["c2pa_root"] / "private-key.pem")
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:identity (key-certificate-mismatch)" in result.stdout
+
+
+def test_video_status_rejects_identical_leaf_and_root_certificates(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    shutil.copyfile(
+        fixture["c2pa_root"] / "certificate.pem",
+        fixture["c2pa_root"] / "root-certificate.pem",
+    )
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:identity (identical-leaf-root)" in result.stdout
+
+
+def test_video_status_rejects_non_p256_signing_material(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    shutil.rmtree(fixture["c2pa_root"])
+    _generate_test_identity(fixture["c2pa_root"], "secp384r1")
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:identity (curve)" in result.stdout
+
+
+def test_video_status_rejects_leaf_not_verifiable_by_root(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    second_root = tmp_path / "second-c2pa"
+    second = run(
+        INIT_C2PA_SCRIPT,
+        [],
+        env_overrides={"VIDEO_C2PA_ROOT": str(second_root)},
+    )
+    assert second.returncode == 0, second.stderr
+    shutil.copyfile(
+        second_root / "root-certificate.pem",
+        fixture["c2pa_root"] / "root-certificate.pem",
+    )
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:identity (unverifiable)" in result.stdout
+
+
+def test_video_status_rejects_corrupted_root_self_signature(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    root_cert = fixture["c2pa_root"] / "root-certificate.pem"
+    der = bytearray(ssl.PEM_cert_to_DER_cert(root_cert.read_text(encoding="utf-8")))
+    der[-1] ^= 0x01
+    root_cert.write_text(ssl.DER_cert_to_PEM_cert(bytes(der)), encoding="utf-8")
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:identity (root-self-signature)" in result.stdout
+
+
+def test_video_status_uses_bound_c2pa_snapshots_after_path_swap(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    real_openssl = shutil.which("openssl")
+    log = tmp_path / "openssl-arguments.log"
+    marker = tmp_path / "openssl-swap.marker"
+    moved_root = tmp_path / "c2pa-before-swap"
+    wrapper = f"""#!/bin/sh
+printf '%s\\n' "$*" >> "$OPENSSL_TEST_LOG"
+if [ ! -e "$OPENSSL_SWAP_MARKER" ]; then
+  : > "$OPENSSL_SWAP_MARKER"
+  /bin/mv "$OPENSSL_SWAP_ROOT" "$OPENSSL_SWAP_MOVED_ROOT"
+  /bin/mkdir "$OPENSSL_SWAP_ROOT"
+  /bin/chmod 700 "$OPENSSL_SWAP_ROOT"
+  printf '%s\\n' BROKEN > "$OPENSSL_SWAP_ROOT/private-key.pem"
+  printf '%s\\n' BROKEN > "$OPENSSL_SWAP_ROOT/certificate.pem"
+  printf '%s\\n' BROKEN > "$OPENSSL_SWAP_ROOT/root-certificate.pem"
+  /bin/chmod 600 "$OPENSSL_SWAP_ROOT/private-key.pem"
+fi
+exec "{real_openssl}" "$@"
+"""
+    limited_path = _limited_openssl_path(tmp_path, wrapper)
+
+    result = _run_video_status(
+        fixture,
+        path_override=limited_path,
+        extra_env={
+            "OPENSSL_TEST_LOG": str(log),
+            "OPENSSL_SWAP_MARKER": str(marker),
+            "OPENSSL_SWAP_ROOT": str(fixture["c2pa_root"]),
+            "OPENSSL_SWAP_MOVED_ROOT": str(moved_root),
+        },
+    )
+
+    arguments = log.read_text(encoding="utf-8")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "/proc/self/fd/" in arguments
+    assert str(fixture["c2pa_root"]) not in arguments
+    assert result.stdout.splitlines()[-1] == "READY video prerequisites: fast"
+
+
+def test_video_status_reports_missing_openssl_without_raw_diagnostics(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    limited_bin = tmp_path / "limited-bin"
+    limited_bin.mkdir()
+    (limited_bin / "python3").symlink_to(sys.executable)
+
+    result = _run_video_status(fixture, path_override=str(limited_bin))
+
+    assert result.returncode == 1
+    assert "INVALID signing:openssl (unavailable)" in result.stdout
+    assert result.stdout.splitlines()[-1] == "NOT READY video prerequisites: fast"
+    assert result.stderr == ""
+
+
+def test_video_status_rejects_unexpected_arguments_without_mutation(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    before = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+
+    result = _run_video_status(fixture, args=["fast"])
+
+    after = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+    assert result.returncode == 2
+    assert "Usage: video-status" in result.stderr
+    assert before == after

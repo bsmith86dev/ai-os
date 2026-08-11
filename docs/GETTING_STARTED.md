@@ -325,6 +325,16 @@ for either step:
 ./ai-stack video-models fast
 ```
 
+Check the installed prerequisites without starting Docker, accessing the GPU or
+network, or changing files:
+
+```bash
+./ai-stack video-status
+```
+
+Use `video-status` for model/signing prerequisite state, `status` for Compose
+service state, and `gpu-status` for managed GPU and legacy-container state.
+
 Start the generation workload. Like `comfy`, this stops the competing
 Hermes/coder/vision containers first, but — unlike `comfy` — it never starts
 the localhost-only interactive ComfyUI proxy, so ComfyUI has no published
@@ -559,6 +569,7 @@ Stored at `data/memory/episodic.sqlite` and `data/memory/events.jsonl` — both 
 | `./ai-stack comfy` | Select ComfyUI for interactive/UI access (publishes 127.0.0.1:8188) |
 | `./ai-stack video` | Select on-demand video generation (ComfyUI + job worker, no published port, no interactive proxy) |
 | `./ai-stack video-models <fast\|quality\|all>` | Download pinned, checksum-verified video models. No GPU, no Compose. |
+| `./ai-stack video-status` | Read-only check of fast video-model and C2PA signing prerequisites. No GPU, network, Compose, or filesystem changes. |
 | `./ai-stack video-signing-init` | Create the local C2PA signing identity for video. No GPU, no network, no Compose. |
 | `./ai-stack voice` | Start CPU STT and TTS |
 | `./ai-stack media` | Start the local media-router for health/troubleshooting |
