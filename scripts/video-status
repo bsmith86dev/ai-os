@@ -43,20 +43,25 @@ manifest_path = Path(sys.argv[2])
 c2pa_root = Path(sys.argv[3])
 ready = True
 
+NOATIME_FLAG = getattr(os, "O_NOATIME", 0)
+NOATIME_AVAILABLE = NOATIME_FLAG != 0
 DIRECTORY_FLAGS = (
     os.O_RDONLY
     | os.O_DIRECTORY
     | os.O_CLOEXEC
+    | NOATIME_FLAG
     | getattr(os, "O_NOFOLLOW", 0)
 )
 FILE_FLAGS = (
     os.O_RDONLY
     | os.O_CLOEXEC
     | os.O_NONBLOCK
+    | NOATIME_FLAG
     | getattr(os, "O_NOFOLLOW", 0)
 )
 IDENTITY_MAX_BYTES = 1024 * 1024
 OPENSSL_TIMEOUT_SECONDS = 2
+OPENSSL_REAP_TIMEOUT_SECONDS = 0.5
 REQUIRED_ARTIFACT_FIELDS = {"id", "destination", "bytes", "sha256", "presets"}
 SUPPORTED_PRESETS = {"fast", "quality"}
 
@@ -107,7 +112,15 @@ def safe_destination(value):
 
 def load_manifest():
     try:
-        with manifest_path.open("r", encoding="utf-8") as source:
+        manifest_fd = os.open(manifest_path, FILE_FLAGS)
+    except PermissionError:
+        report("INVALID", "manifest:video-models.json", "noatime")
+        return []
+    except OSError:
+        report("INVALID", "manifest:video-models.json", "unreadable")
+        return []
+    try:
+        with os.fdopen(manifest_fd, "r", encoding="utf-8") as source:
             manifest = json.load(source)
         artifacts = manifest["artifacts"]
         if not isinstance(artifacts, list):
@@ -201,6 +214,8 @@ def open_beneath(root_fd, parts):
             flags = FILE_FLAGS if final else DIRECTORY_FLAGS
             try:
                 opened_fd = os.open(part, flags, dir_fd=directory_fd)
+            except PermissionError:
+                raise BoundOpenError("noatime")
             except OSError:
                 reason = classify_relative_entry(directory_fd, part, not final)
                 raise BoundOpenError(reason)
@@ -245,10 +260,18 @@ def check_models():
     except FileNotFoundError:
         report_model_root_failure(selected, "missing")
         return
+    except PermissionError:
+        report_model_root_failure(selected, "noatime")
+        return
     except OSError:
         try:
             metadata = model_root.lstat()
-            reason = "symlink" if stat.S_ISLNK(metadata.st_mode) else "type"
+            if stat.S_ISLNK(metadata.st_mode):
+                reason = "symlink"
+            elif not stat.S_ISDIR(metadata.st_mode):
+                reason = "type"
+            else:
+                reason = "unreadable"
         except OSError:
             reason = "unreadable"
         report_model_root_failure(selected, reason)
@@ -317,10 +340,18 @@ def open_identity_snapshots():
     except FileNotFoundError:
         report("MISSING", "signing:root")
         return None
+    except PermissionError:
+        report("INVALID", "signing:root", "noatime")
+        return None
     except OSError:
         try:
             metadata = c2pa_root.lstat()
-            reason = "symlink" if stat.S_ISLNK(metadata.st_mode) else "type"
+            if stat.S_ISLNK(metadata.st_mode):
+                reason = "symlink"
+            elif not stat.S_ISDIR(metadata.st_mode):
+                reason = "type"
+            else:
+                reason = "unreadable"
         except OSError:
             reason = "unreadable"
         report("INVALID", "signing:root", reason)
@@ -340,6 +371,10 @@ def open_identity_snapshots():
             label = f"signing:{name}"
             try:
                 file_fd = os.open(name, FILE_FLAGS, dir_fd=root_fd)
+            except PermissionError:
+                report("INVALID", label, "noatime")
+                structural_ok = False
+                continue
             except OSError:
                 reason = classify_relative_entry(root_fd, name, False)
                 state = "MISSING" if reason == "missing" else "INVALID"
@@ -400,11 +435,27 @@ def openssl_run(openssl, arguments, input_data=None, pass_fds=()):
     try:
         stdout, _ = process.communicate(input_data, timeout=OPENSSL_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as error:
+        for pipe in (process.stdin, process.stdout, process.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        process.communicate()
+        try:
+            process.wait(timeout=OPENSSL_REAP_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=OPENSSL_REAP_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                pass
         raise OpenSSLTimeout from error
     return subprocess.CompletedProcess(arguments, process.returncode, stdout, b"")
 
@@ -551,11 +602,14 @@ def check_signing():
     validate_identity(openssl, snapshots)
 
 
-try:
-    check_models()
-    check_signing()
-except Exception:
-    report("INVALID", "checker:internal", "failed")
+if not NOATIME_AVAILABLE:
+    report("INVALID", "checker:noatime", "unavailable")
+else:
+    try:
+        check_models()
+        check_signing()
+    except Exception:
+        report("INVALID", "checker:internal", "failed")
 
 if ready:
     print("READY video prerequisites: fast")

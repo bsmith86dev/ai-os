@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import shutil
 import socketserver
 import ssl
@@ -210,16 +211,34 @@ def _run_video_status(
     )
 
 
-def _snapshot_tree(root):
-    snapshot = {}
-    for path in sorted(root.rglob("*")):
+def _prerequisite_paths(fixture):
+    paths = [fixture["manifest_path"]]
+    for root in (fixture["model_root"], fixture["c2pa_root"]):
+        paths.append(root)
+        paths.extend(sorted(root.rglob("*")))
+    return paths
+
+
+def _set_stale_atimes(paths):
+    stale_atime_ns = 946_684_800_000_000_000
+    for path in reversed(paths):
         metadata = path.lstat()
-        payload = path.read_bytes() if path.is_file() and not path.is_symlink() else None
-        snapshot[str(path.relative_to(root))] = (
+        os.utime(
+            path,
+            ns=(stale_atime_ns, metadata.st_mtime_ns),
+            follow_symlinks=False,
+        )
+
+
+def _snapshot_metadata(paths):
+    snapshot = {}
+    for path in paths:
+        metadata = path.lstat()
+        snapshot[str(path)] = (
             stat.S_IMODE(metadata.st_mode),
             metadata.st_size,
+            metadata.st_atime_ns,
             metadata.st_mtime_ns,
-            payload,
         )
     return snapshot
 
@@ -283,6 +302,120 @@ def _limited_openssl_path(tmp_path, script):
     openssl.write_text(script, encoding="utf-8")
     openssl.chmod(0o755)
     return str(limited_bin)
+
+
+def _expire_identity_certificate(root, entry):
+    work = root.parent / f"{root.name}-fixture"
+    certificate_path = root / entry
+    root_key = work / "root-key.pem"
+    root_cert = root / "root-certificate.pem"
+    database = work / "expired-index.txt"
+    serial = work / "expired-serial"
+    new_certs = work / "expired-certs"
+    config = work / "expired-ca.cnf"
+    expired = work / f"expired-{entry}"
+    new_certs.mkdir()
+    database.write_text("", encoding="utf-8")
+    serial.write_text("1000\n", encoding="utf-8")
+    config.write_text(
+        f"""[ ca ]
+default_ca = local_ca
+
+[ local_ca ]
+database = {database}
+serial = {serial}
+new_certs_dir = {new_certs}
+certificate = {root_cert}
+private_key = {root_key}
+default_md = sha256
+default_days = 30
+policy = local_policy
+unique_subject = no
+copy_extensions = none
+
+[ local_policy ]
+organizationName = optional
+commonName = supplied
+
+[ leaf_ext ]
+keyUsage = critical,digitalSignature
+extendedKeyUsage = emailProtection
+basicConstraints = critical,CA:false
+
+[ root_ext ]
+keyUsage = critical,keyCertSign,cRLSign
+basicConstraints = critical,CA:true,pathlen:0
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+""",
+        encoding="utf-8",
+    )
+    if entry == "certificate.pem":
+        request = work / "leaf.csr"
+        self_sign_args = []
+        extension = "leaf_ext"
+    else:
+        request = work / "expired-root.csr"
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-new",
+                "-key",
+                str(root_key),
+                "-out",
+                str(request),
+                "-subj",
+                "/O=ai-os test/CN=test root",
+            ],
+            check=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self_sign_args = ["-selfsign", "-keyfile", str(root_key)]
+        extension = "root_ext"
+    subprocess.run(
+        [
+            "openssl",
+            "ca",
+            "-config",
+            str(config),
+            "-batch",
+            *self_sign_args,
+            "-in",
+            str(request),
+            "-out",
+            str(expired),
+            "-startdate",
+            "20000101000000Z",
+            "-enddate",
+            "20010101000000Z",
+            "-extensions",
+            extension,
+            "-notext",
+        ],
+        check=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    shutil.copyfile(expired, certificate_path)
+
+
+def _replace_with_expired_identity(fixture, entry):
+    shutil.rmtree(fixture["c2pa_root"])
+    _generate_test_identity(fixture["c2pa_root"], "prime256v1")
+    _expire_identity_certificate(fixture["c2pa_root"], entry)
+
+
+def _kill_recorded_process(pid_path):
+    if not pid_path.exists():
+        return
+    try:
+        os.kill(int(pid_path.read_text(encoding="utf-8")), signal.SIGKILL)
+    except (ProcessLookupError, ValueError):
+        pass
 
 
 # ----------------------------------------------------------------------
@@ -774,7 +907,6 @@ def test_init_c2pa_fails_closed_without_openssl(tmp_path):
 
 def test_video_status_accepts_valid_fast_models_and_signing_identity(tmp_path):
     fixture = _prepare_video_status_fixture(tmp_path)
-    before = _snapshot_tree(tmp_path)
 
     result = _run_video_status(fixture)
 
@@ -783,7 +915,18 @@ def test_video_status_accepts_valid_fast_models_and_signing_identity(tmp_path):
     assert "OK signing:identity" in result.stdout
     assert result.stdout.splitlines()[-1] == "READY video prerequisites: fast"
     assert result.stderr == ""
-    assert _snapshot_tree(tmp_path) == before
+
+
+def test_video_status_preserves_stale_prerequisite_metadata(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    paths = _prerequisite_paths(fixture)
+    _set_stale_atimes(paths)
+    before = _snapshot_metadata(paths)
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _snapshot_metadata(paths) == before
 
 
 def test_video_status_does_not_require_quality_only_artifacts(tmp_path):
@@ -1083,6 +1226,40 @@ def test_video_status_times_out_hanging_openssl_deterministically(tmp_path):
     assert result.stderr == ""
 
 
+def test_video_status_timeout_ignores_detached_descendant_holding_stdout(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    direct_pid = tmp_path / "openssl-direct.pid"
+    detached_pid = tmp_path / "openssl-detached.pid"
+    limited_path = _limited_openssl_path(
+        tmp_path,
+        """#!/bin/sh
+printf '%s\n' "$$" > "$OPENSSL_DIRECT_PID"
+/usr/bin/setsid /bin/sh -c 'printf "%s\\n" "$$" > "$OPENSSL_DETACHED_PID"; exec /bin/sleep 5' &
+/bin/sleep 5
+""",
+    )
+
+    try:
+        started = time.monotonic()
+        result = _run_video_status(
+            fixture,
+            path_override=limited_path,
+            extra_env={
+                "OPENSSL_DIRECT_PID": str(direct_pid),
+                "OPENSSL_DETACHED_PID": str(detached_pid),
+            },
+            timeout=4,
+        )
+
+        assert time.monotonic() - started < 4
+        assert result.returncode == 1
+        assert "INVALID signing:identity (timeout)" in result.stdout
+        assert not Path(f"/proc/{direct_pid.read_text(encoding='utf-8').strip()}").exists()
+    finally:
+        _kill_recorded_process(direct_pid)
+        _kill_recorded_process(detached_pid)
+
+
 def test_video_status_rejects_key_certificate_mismatch(tmp_path):
     fixture = _prepare_video_status_fixture(tmp_path)
     second_root = tmp_path / "second-c2pa"
@@ -1155,6 +1332,26 @@ def test_video_status_rejects_corrupted_root_self_signature(tmp_path):
 
     assert result.returncode == 1
     assert "INVALID signing:identity (root-self-signature)" in result.stdout
+
+
+def test_video_status_rejects_expired_leaf_certificate(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    _replace_with_expired_identity(fixture, "certificate.pem")
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:identity (expired)" in result.stdout
+
+
+def test_video_status_rejects_expired_root_certificate(tmp_path):
+    fixture = _prepare_video_status_fixture(tmp_path)
+    _replace_with_expired_identity(fixture, "root-certificate.pem")
+
+    result = _run_video_status(fixture)
+
+    assert result.returncode == 1
+    assert "INVALID signing:identity (expired)" in result.stdout
 
 
 def test_video_status_uses_bound_c2pa_snapshots_after_path_swap(tmp_path):
