@@ -63,6 +63,7 @@ assignments/*
 !assignments/template/
 !assignments/template/**
 workspace/
+.worktrees/
 
 # Defensive ignore for an accidental UNC path replicated inside the repo.
 wsl$/
