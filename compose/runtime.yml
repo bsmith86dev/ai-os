@@ -101,8 +101,11 @@ services:
       - DETECT_BASE=http://ai-detect:8000
       - VISION_BASE=http://ai-vision:8000
       - COMFY_URL=http://ai-comfyui:8188
-      - COMFY_PUBLIC_URL=${COMFY_PUBLIC_URL:-http://127.0.0.1:8188}
+      - COMFY_PUBLIC_URL=http://127.0.0.1:8001/v1/images
       - COMFY_OUTPUT_HOST_DIR=${COMFY_OUTPUT_HOST_DIR:-data/comfyui/ComfyUI/output}
+      - VERIFIED_VIDEO_DIR=/verified-video
+      - COMFY_IMAGE_OUTPUT_DIR=/comfy-images
+      - VIDEO_DOWNLOAD_BASE_URL=${VIDEO_DOWNLOAD_BASE_URL:-http://127.0.0.1:8001}
       - WORKFLOWS_DIR=/workflows
       - DEFAULT_WORKFLOW=${DEFAULT_WORKFLOW:-sd15_txt2img.json}
 
@@ -120,6 +123,7 @@ services:
       - GPU_RESTORE_CONTAINERS=
       - GPU_EVICT_TIMEOUT_SEC=60
       - GPU_RESTORE_TIMEOUT_SEC=0
+      - GPU_GEN_IDLE_STOP_SEC=${GPU_GEN_IDLE_STOP_SEC:-120}
 
       - MEMORY_DB_PATH=/memory/episodic.sqlite
       - MEMORY_EVENTS_PATH=/memory/events.jsonl
@@ -128,6 +132,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./data/memory:/memory
       - ./comfyui/workflows:/workflows:ro
+      - ./data/video/verified:/verified-video:ro
+      - ./data/comfyui/ComfyUI/output:/comfy-images:ro
     depends_on:
       ai-litellm:
         condition: service_started
@@ -137,6 +143,7 @@ services:
         condition: service_started
     networks:
       - ai-network
+      - generation-network
 
 networks:
   ai-media-net:

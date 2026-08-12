@@ -147,7 +147,8 @@ Internal docker-network URLs (`ai-*:port`) are how services talk to each other. 
 | **Detect (Florence-2)** | http://127.0.0.1:8006 | `ai-detect:8000` | Caption / OD / OCR / grounding |
 | **RAG worker** | n/a | `rag-worker:9001` | Ingest + vector search |
 | **Qdrant** | http://127.0.0.1:6333 | `ai-qdrant:6333` | Vector DB |
-| **ComfyUI** *(opt-in)* | http://127.0.0.1:8188 | `ai-comfyui:8188` | Image generation |
+| **ComfyUI** *(opt-in via `comfy`)* | http://127.0.0.1:8188 | `ai-comfyui:8188` | Interactive/UI access — raw, unwatermarked outputs. Not started by `video`; no host port in that mode. |
+| **Job worker** *(opt-in via `video`/`jobs`)* | n/a | `ai-job-worker` | Async image/video generation via `/v1/generate` + `/v1/jobs` |
 | **n8n** | http://127.0.0.1:5678 | `n8n:5678` | Local-only low-code workflows after core starts |
 | **media-router** *(opt-in)* | http://127.0.0.1:8080 | `media-router:8080` | Local health-only packaging service |
 
@@ -295,7 +296,7 @@ Response:
   "seed": 42,
   "files": ["ComfyUI_00001_.png"],
   "host_paths": ["data/comfyui/ComfyUI/output/ComfyUI_00001_.png"],
-  "view_urls": ["http://127.0.0.1:8188/view?filename=ComfyUI_00001_.png&..."]
+  "view_urls": ["http://127.0.0.1:8001/v1/images/view?filename=ComfyUI_00001_.png&..."]
 }
 ```
 
@@ -312,7 +313,141 @@ restore a previously evicted service. Use `./ai-stack hermes`, `coder`,
 `vision`, or `comfy` to select the next heavy workload explicitly, and use
 `./ai-stack gpu-stop` when finished.
 
-### 5.5 Media-router health (local-only)
+### 5.5 Video generation (on-demand text-to-video)
+
+One-time setup — create the local C2PA signing identity and download the
+`fast` preset's model files (~9.8 GB; `quality` adds another ~11.4 GB, `all`
+downloads both presets' deduplicated union, ~21.24 GB total). No GPU is used
+for either step:
+
+```bash
+./ai-stack video-signing-init
+./ai-stack video-models fast
+```
+
+Check the installed prerequisites without starting Docker, accessing the GPU or
+network, or changing files:
+
+```bash
+./ai-stack video-status
+```
+
+Use `video-status` for model/signing prerequisite state, `status` for Compose
+service state, and `gpu-status` for managed GPU and legacy-container state.
+
+Start the generation workload. Like `comfy`, this stops the competing
+Hermes/coder/vision containers first, but — unlike `comfy` — it never starts
+the localhost-only interactive ComfyUI proxy, so ComfyUI has no published
+port in this mode:
+
+```bash
+./ai-stack video
+```
+
+Submit a fast job:
+
+```bash
+curl -s http://127.0.0.1:8001/v1/generate \
+  -H "Content-Type: application/json" \
+  -d '{"type":"video","prompt":"waves crashing on a rocky shore at dawn","preset":"fast"}' \
+  | jq .
+# {"job_id": "…", "status": "queued", ...}
+```
+
+Poll status, then download the finished clip once `status` is `done`:
+
+```bash
+curl -s http://127.0.0.1:8001/v1/jobs/<job-id> | jq .
+curl -s http://127.0.0.1:8001/v1/jobs/<job-id>/video -o clip.mp4
+```
+
+Cancel a queued or running job:
+
+```bash
+curl -s -X POST http://127.0.0.1:8001/v1/jobs/<job-id>/cancel | jq .
+```
+
+`quality` uses the same endpoints with `"preset":"quality"`. Presets are
+fixed — dimensions, frame count, FPS, and model are pinned per preset, not
+caller-controlled:
+
+| Preset | Model | Size | Frames | FPS | Duration |
+|---|---|---:|---:|---:|---:|
+| `fast` | Wan 2.1 T2V 1.3B | 832×480 | 81 | 16 | ~5.06s |
+| `quality` | Wan 2.2 TI2V 5B | 1280×704 | 81 | 24 | ~3.38s |
+
+A successful result's `provenance` block always shows `embedded: true` and
+`verified: true` — every published clip is visibly watermarked
+(`AI-generated | ai-os`) and C2PA-signed with a **local, self-signed**
+identity before it's ever served. That signature verifies correctly with
+`c2patool` locally; public C2PA validators will show it as untrusted, since
+it isn't backed by a public certificate authority. Any watermark, signing,
+or verification failure fails the job — there is no path to a successful
+result with an unverified file. Model files are checked by exact byte size
+and SHA-256 on every provision run; an existing file that doesn't match is
+never overwritten or deleted automatically (fix or remove it, then re-run
+`video-models`).
+
+ComfyUI stops itself automatically 120 seconds after the last generation job
+finishes (`GPU_GEN_IDLE_STOP_SEC` in `.env`, `0` disables it). Like image
+generation, there is no automatic restore of a previously evicted workload —
+run `./ai-stack hermes`, `coder`, `vision`, or `video` explicitly for the
+next one. `./ai-stack gpu-status` and `./ai-stack gpu-stop` work the same as
+for image generation.
+
+See [runbook.md](runbook.md#video-generation) for missing-model,
+checksum-mismatch, signing-identity, ComfyUI node-compatibility,
+cancellation, timeout, VRAM, and output-path troubleshooting.
+
+### 5.6 Content pipeline (topic + sources -> assembled video)
+
+First-slice proof of concept: manual topic input only (no automated
+discovery), tech/AI news niche, Kokoro narration, no music, no upload —
+see `docs/superpowers/specs/2026-08-04-content-pipeline-first-slice-design.md`
+for the full design and what's deliberately out of scope.
+
+Requires `./ai-stack core` (orchestrator, LiteLLM) plus `./ai-stack video`
+(ComfyUI + job worker, for scene visuals) and `./ai-stack voice` (Kokoro
+TTS + Whisper STT, for narration and subtitles) all running.
+
+```bash
+scripts/run-content-pipeline \
+  --topic "Pi-hole 6 Released" \
+  --source "https://example.com/pihole-6-release-notes" \
+  --source "pasted notes about what changed"
+```
+
+For a bounded local smoke run, limit the newly generated storyboard before its
+scenes are persisted:
+
+```bash
+scripts/run-content-pipeline \
+  --topic "Why explicit GPU scheduling matters for local AI" \
+  --source "Local AI services share one GPU. Explicit scheduling prevents VRAM contention and stops idle heavy workloads." \
+  --max-scenes 3
+```
+
+`--max-scenes` applies before storyboard persistence. Do not supply it when
+resuming a run that already has persisted scenes.
+
+Prints a `run <id>` line, then each stage as it completes. A long-form
+video generates ~15-30 scenes, each needing a real GPU generation job —
+expect several hours for a full run (see the design spec's GPU-time
+discussion). If it's interrupted or fails partway, resume with:
+
+```bash
+scripts/run-content-pipeline --resume <run-id>
+```
+
+Output lands at `data/content/output/<run-id>.mp4`; pipeline state is
+inspectable directly in `data/content/pipeline.sqlite`.
+
+Pipeline work directories remain under `data/content/work/<run-id>/`, and
+final videos remain under `data/content/output/`. They stay local and are
+never automatically archived or deleted. Export and retention require a later
+provenance-complete workflow.
+
+### 5.7 Media-router health (local-only)
 
 The media-router is intentionally health-only. Start it for local packaging and
 health checks; it exposes no generation or job API. Real generation stays behind
@@ -326,7 +461,7 @@ curl -fsS http://127.0.0.1:8080/health
 See [runbook.md](runbook.md#media-router-import-failure-or-missing-network)
 if the module import or external Docker network fails.
 
-### 5.6 Detection / VQA (Florence-2)
+### 5.8 Detection / VQA (Florence-2)
 
 Multi-task image understanding via one endpoint:
 
@@ -353,7 +488,7 @@ curl -s http://127.0.0.1:8001/v1/detect \
 
 All task names: `caption`, `detailed_caption`, `more_detailed_caption`, `od`, `detect`, `ocr`, `ocr_with_region`, `ground`, `phrase_grounding`, `region_proposal`, `dense_caption`.
 
-### 5.7 RAG — ingest documents, ask questions
+### 5.9 RAG — ingest documents, ask questions
 
 **Ingest** (chunks → embeds → stores in Qdrant):
 
@@ -378,7 +513,7 @@ curl -s -X POST http://127.0.0.1:8001/v1/rag/query \
 curl -s http://127.0.0.1:8001/v1/rag/stats | jq .
 ```
 
-### 5.8 Agents (pydantic-ai)
+### 5.10 Agents (pydantic-ai)
 
 List registered agents:
 
@@ -400,7 +535,7 @@ To **add a new agent**, use the scaffolding skill:
 ```
 That creates `orchestrator/agents/<name>.py` with a working pydantic-ai template; register it in `orchestrator/agents/__init__.py`.
 
-### 5.9 Episodic memory recall
+### 5.11 Episodic memory recall
 
 Every chat, agent run, voice turn, and image gen is logged. Recall recent turns:
 
@@ -431,7 +566,11 @@ Stored at `data/memory/episodic.sqlite` and `data/memory/events.jsonl` — both 
 | `./ai-stack hermes` | Select the Hermes heavy GPU workload |
 | `./ai-stack coder` | Select local Qwen2.5-Coder-7B through vLLM (8K context) |
 | `./ai-stack vision` | Select the vision heavy GPU workload |
-| `./ai-stack comfy` | Select the ComfyUI heavy GPU workload |
+| `./ai-stack comfy` | Select ComfyUI for interactive/UI access (publishes 127.0.0.1:8188) |
+| `./ai-stack video` | Select on-demand video generation (ComfyUI + job worker, no published port, no interactive proxy) |
+| `./ai-stack video-models <fast\|quality\|all>` | Download pinned, checksum-verified video models. No GPU, no Compose. |
+| `./ai-stack video-status` | Read-only check of fast video-model and C2PA signing prerequisites. No GPU, network, Compose, or filesystem changes. |
+| `./ai-stack video-signing-init` | Create the local C2PA signing identity for video. No GPU, no network, no Compose. |
 | `./ai-stack voice` | Start CPU STT and TTS |
 | `./ai-stack media` | Start the local media-router for health/troubleshooting |
 | `./ai-stack detect` | Start CPU Florence-2 detection |
@@ -540,6 +679,8 @@ These are the **load patterns** that match the GPU controller's design:
 | GPU pinned at 100% with no requests | `./ai-stack gpu-status`, then `./ai-stack gpu-stop` |
 | Chat returns "Model request timed out" | `./ai-stack compose logs --tail=50 ollama` |
 | Image gen 504 | Start/select ComfyUI with `./ai-stack comfy` |
+| Video job stuck `queued`/504 | `./ai-stack video` (worker/ComfyUI not started); see [runbook.md](runbook.md#video-generation) |
+| Video job `error` (model/checksum/signing/verification) | See [runbook.md](runbook.md#video-generation) |
 | Detect returns 503 | Run `./ai-stack detect`; first model load may take several minutes |
 | Voice endpoint unavailable | Start the canonical CPU pair with `./ai-stack voice` |
 | n8n healthy internally but unavailable locally | Verify the live binding as described in [runbook.md](runbook.md#n8n-is-healthy-internally-but-unavailable-on-localhost) |

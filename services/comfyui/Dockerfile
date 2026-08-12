@@ -7,9 +7,15 @@
 # layout in data/comfyui/ — no migration of weights / workflows / custom
 # nodes required for the rebuild.
 #
-# Custom nodes' Python deps are installed at startup by entrypoint.sh on
-# a best-effort basis. If a custom node fails to import, install it
-# explicitly inside the running container with `docker exec ai-comfyui pip install ...`.
+# The container only ever joins the internal, no-egress generation-network
+# (see compose/gpu.yml) — it has no route to PyPI/GitHub in either `comfy`
+# or `video` mode. entrypoint.sh still best-effort-installs each custom
+# node's requirements.txt at startup, but on this network that call always
+# fails closed (logged, non-fatal) unless the package is already pre-baked
+# here. ComfyUI's own core deps below MUST be complete and versions must
+# track data/comfyui/ComfyUI/requirements.txt, or ComfyUI itself won't
+# import. A custom node that needs something beyond this list will not
+# work under `video`; install it into the image explicitly if needed.
 
 FROM nvidia/cuda:12.8.0-cudnn-runtime-ubuntu22.04
 
@@ -20,29 +26,39 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        python3.11 python3-pip python3.11-venv \
+        python3.11 python3-pip python3.11-venv python3.11-dev \
         libpython3.11 \
         ffmpeg libgl1 libglib2.0-0 \
-        git ca-certificates \
+        git ca-certificates build-essential \
  && rm -rf /var/lib/apt/lists/* \
  && ln -sf /usr/bin/python3.11 /usr/local/bin/python3 \
  && ln -sf /usr/bin/python3.11 /usr/local/bin/python
 
 # cu128 PyTorch (torch + torchvision + torchaudio) — required for sm_120.
-# Install before ComfyUI's own deps so dependency resolution doesn't pull
-# the PyPI default (CUDA-13) wheel for torchvision / torchaudio.
+# Pinned exact versions: install before ComfyUI's own deps so dependency
+# resolution doesn't pull the PyPI default (CUDA-13) wheel for
+# torchvision / torchaudio, and doesn't silently drift to an untested
+# release. Do not add xformers/flash-attention/SageAttention or another
+# fused extension until an explicit sm_120 compatibility test passes.
 RUN python -m pip install --upgrade pip \
  && pip install --no-cache-dir \
-        torch torchvision torchaudio \
+        torch==2.7.0 torchvision==0.22.0 torchaudio==2.7.0 \
         --index-url https://download.pytorch.org/whl/cu128
 
-# Common ComfyUI Python dependencies (mirrors upstream requirements.txt
-# for recent ComfyUI). Custom nodes still bring their own deps; the
-# entrypoint best-effort-installs whatever the bind-mounted source ships
-# in its requirements.txt.
+# Mirrors data/comfyui/ComfyUI/requirements.txt exactly (minus torch/
+# torchvision/torchaudio/av, pinned separately above/below). No network
+# route exists at runtime to fall back on for any of these.
 RUN pip install --no-cache-dir \
-        einops transformers tokenizers sentencepiece safetensors \
-        aiohttp yarl pyyaml Pillow scipy tqdm psutil \
+        comfyui-frontend-package==1.38.13 \
+        comfyui-workflow-templates==0.8.31 \
+        comfyui-embedded-docs==0.4.0 \
+        torchsde \
+        'numpy>=1.25.0' \
+        einops 'transformers>=4.50.3' 'tokenizers>=0.13.3' sentencepiece \
+        'safetensors>=0.4.2' 'aiohttp>=3.11.8' 'yarl>=1.18.0' \
+        pyyaml Pillow scipy tqdm psutil requests \
+        alembic SQLAlchemy \
+        'comfy-kitchen>=0.2.7' 'comfy-aimdo>=0.1.7' \
         kornia spandrel soundfile pydantic pydantic-settings
 
 # Most-recent av on PyPI may want CUDA-13; keep it separate so a future

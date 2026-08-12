@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'USAGE'
+Usage: provision-video-models <fast|quality|all>
+
+Downloads pinned, checksum-verified video-generation model files under
+VIDEO_MODEL_ROOT (default: data/comfyui/ComfyUI/models). Uses no GPU and
+does not start Docker Compose.
+
+  fast     ~9.8 GB   Wan 2.1 1.3B diffusion + VAE + shared text encoder
+  quality  ~18.1 GB  Wan 2.2 5B diffusion + VAE + shared text encoder
+  all      ~21.24 GB deduplicated union of fast + quality
+
+Existing files whose size and SHA-256 already match the pinned manifest are
+skipped. An existing file that does not match is never overwritten or
+deleted automatically — remove or replace it manually and re-run.
+USAGE
+}
+
+PRESET="${1:-}"
+case "$PRESET" in
+  fast|quality|all) ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VIDEO_MODEL_ROOT="${VIDEO_MODEL_ROOT:-$REPO_ROOT/data/comfyui/ComfyUI/models}"
+VIDEO_MODEL_MANIFEST="${VIDEO_MODEL_MANIFEST:-$REPO_ROOT/services/comfyui/video-models.json}"
+VIDEO_MODEL_BASE_URL="${VIDEO_MODEL_BASE_URL:-https://huggingface.co}"
+
+command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
+
+if [ ! -f "$VIDEO_MODEL_MANIFEST" ]; then
+  echo "manifest not found: $VIDEO_MODEL_MANIFEST" >&2
+  exit 1
+fi
+
+mkdir -p "$VIDEO_MODEL_ROOT"
+
+exec python3 - "$PRESET" "$VIDEO_MODEL_ROOT" "$VIDEO_MODEL_MANIFEST" "$VIDEO_MODEL_BASE_URL" <<'PYEOF'
+import hashlib
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+preset, model_root, manifest_path, base_url = sys.argv[1:5]
+
+
+def fatal(message):
+    print(f"ERROR: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+with open(manifest_path, "r", encoding="utf-8") as fh:
+    manifest = json.load(fh)
+
+artifacts = [
+    a for a in manifest["artifacts"]
+    if preset == "all" or preset in a["presets"]
+]
+if not artifacts:
+    fatal(f"manifest has no artifacts for preset {preset!r}")
+
+model_root = os.path.realpath(model_root)
+
+
+def safe_join(root, destination):
+    """Resolve destination beneath root, refusing traversal or symlink escape."""
+    if os.path.isabs(destination):
+        fatal(f"unsafe destination in manifest: {destination}")
+    parts = destination.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        fatal(f"unsafe destination in manifest: {destination}")
+
+    path = root
+    for part in parts[:-1]:
+        path = os.path.join(path, part)
+        if os.path.islink(path):
+            fatal(f"destination escapes model root via symlink: {destination}")
+        os.makedirs(path, exist_ok=True)
+
+    real_dir = os.path.realpath(path)
+    if real_dir != root and not real_dir.startswith(root + os.sep):
+        fatal(f"destination escapes model root: {destination}")
+
+    final = os.path.join(real_dir, parts[-1])
+    if os.path.islink(final):
+        fatal(f"destination escapes model root via symlink: {destination}")
+    return final
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def download(url, part_path, expected_bytes):
+    existing = 0
+    if os.path.lexists(part_path):
+        if os.path.islink(part_path):
+            fatal(f"refusing to resume through a symlink: {part_path}")
+        existing = os.path.getsize(part_path)
+        if existing > expected_bytes:
+            os.remove(part_path)
+            existing = 0
+
+    headers = {}
+    mode = "wb"
+    if existing:
+        headers["Range"] = f"bytes={existing}-"
+        mode = "ab"
+
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            if existing and response.status != 206:
+                fatal(f"server did not honor resume request for {url}")
+            fd = os.open(
+                part_path,
+                os.O_WRONLY | os.O_CREAT | (os.O_APPEND if mode == "ab" else os.O_TRUNC),
+                0o600,
+            )
+            with os.fdopen(fd, mode) as out:
+                while True:
+                    chunk = response.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+    except urllib.error.URLError as exc:
+        fatal(f"download failed for {url}: {exc}")
+
+
+for artifact in artifacts:
+    destination = artifact["destination"]
+    expected_bytes = artifact["bytes"]
+    expected_sha256 = artifact["sha256"]
+    final = safe_join(model_root, destination)
+
+    if os.path.lexists(final):
+        if os.path.islink(final) or not os.path.isfile(final):
+            fatal(f"existing entry is not a regular file, refusing to touch it: {destination}")
+        actual_bytes = os.path.getsize(final)
+        if actual_bytes == expected_bytes and sha256_of(final) == expected_sha256:
+            print(f"OK    (already present) {destination}")
+            continue
+        fatal(
+            "existing file does not match the pinned size/checksum and will not "
+            f"be overwritten or deleted: {destination}"
+        )
+
+    url = f"{base_url}/{artifact['repo']}/resolve/{artifact['revision']}/{artifact['source']}"
+    part = final + ".part"
+    print(f"GET   {destination} ({expected_bytes} bytes)")
+    download(url, part, expected_bytes)
+
+    actual_bytes = os.path.getsize(part)
+    if actual_bytes != expected_bytes:
+        fatal(
+            f"downloaded size mismatch for {destination} (got {actual_bytes}, "
+            f"expected {expected_bytes}); {part} left in place for resume"
+        )
+    actual_sha256 = sha256_of(part)
+    if actual_sha256 != expected_sha256:
+        fatal(f"checksum mismatch for {destination}; {part} left in place")
+
+    os.replace(part, final)
+    print(f"OK    (verified) {destination}")
+
+print("Done.")
+PYEOF

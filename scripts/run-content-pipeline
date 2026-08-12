@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""CLI driver for the content pipeline first slice.
+
+Runs topic + sources -> researched sources -> 3-stage script -> storyboard
+-> per-scene assets/voice/subtitles -> assembled final .mp4. Safe to
+re-run with --resume RUN_ID after a crash or interruption; each stage (and
+each scene within the generating stage) is skipped if its output already
+exists in data/content/pipeline.sqlite.
+
+Talks to the orchestrator and TTS/STT services only over HTTP — see
+docs/superpowers/specs/2026-08-04-content-pipeline-first-slice-design.md
+for why (the seam for a later services/content-pipeline/ extraction).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+import time
+import traceback
+import uuid
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from content_pipeline import assembly, assets, db, narration, research, script_stages, storyboard, subtitles  # noqa: E402
+
+ORCHESTRATOR_BASE = os.getenv("ORCHESTRATOR_BASE_URL", "http://127.0.0.1:8001")
+TTS_BASE = os.getenv("CONTENT_PIPELINE_TTS_BASE", "http://127.0.0.1:8004")
+STT_BASE = os.getenv("CONTENT_PIPELINE_STT_BASE", "http://127.0.0.1:8003")
+OUTPUT_DIR = REPO_ROOT / "data" / "content" / "output"
+WORK_DIR_ROOT = REPO_ROOT / "data" / "content" / "work"
+
+MEMORY_EVENTS_PATH = Path(os.getenv("MEMORY_EVENTS_PATH", str(REPO_ROOT / "data" / "memory" / "events.jsonl")))
+
+_MAX_SOURCES = 3
+# Generous enough for 3 sources under research._MAX_CHARS's 50,000-per-
+# source cap to mostly fit, but catches genuinely oversized combinations
+# before they're injected into the outline/expand LLM prompts and overflow
+# a local model's context window (surfacing as an opaque `502 agent run
+# failed` instead of a clear, actionable error here).
+_MAX_TOTAL_SOURCE_CHARS = 120_000
+
+
+def _parse_args(argv):
+    parser = argparse.ArgumentParser(description="Run the content pipeline first slice.")
+    parser.add_argument("--topic", help="Video topic (required unless --resume)")
+    parser.add_argument(
+        "--source", action="append", default=[],
+        help="A source URL or literal text; repeatable, 1-3 recommended",
+    )
+    parser.add_argument("--niche", default="tech-ai-news")
+    parser.add_argument("--resume", metavar="RUN_ID", help="Resume an existing run by ID")
+    parser.add_argument(
+        "--max-scenes",
+        type=int,
+        metavar="N",
+        help="Persist only the first N storyboard scenes for a bounded smoke run",
+    )
+    args = parser.parse_args(argv)
+    if not args.resume and not args.topic:
+        parser.error("--topic is required unless --resume is given")
+    if len(args.source) > _MAX_SOURCES:
+        parser.error(f"at most {_MAX_SOURCES} --source values are supported (got {len(args.source)})")
+    if args.max_scenes is not None and args.max_scenes < 1:
+        parser.error("--max-scenes must be at least 1")
+    return args
+
+
+def _check_source_budget(source_texts) -> None:
+    total = sum(len(t) for t in source_texts)
+    if total > _MAX_TOTAL_SOURCE_CHARS:
+        raise ValueError(
+            f"combined source text is {total} characters, exceeding the "
+            f"{_MAX_TOTAL_SOURCE_CHARS}-character budget for prompt grounding"
+        )
+
+
+def _resume_point(conn, run_id):
+    """Derive the true resume point from what's actually persisted in the
+    database, rather than trusting the (possibly stale/misleading, e.g.
+    "error") run status string."""
+    sources = db.get_sources(conn, run_id)
+    if any(s["cleaned_text"] is None for s in sources):
+        return "researching"
+    if db.get_script_stage(conn, run_id, "polish") is None:
+        return "scripting"
+    scenes = db.get_scenes(conn, run_id)
+    if not scenes:
+        return "storyboarding"
+    if any(s["status"] != "ready" for s in scenes):
+        return "generating"
+    return "assembling"
+
+
+def _start_or_load_run(conn, args):
+    if args.resume:
+        run = db.get_run(conn, args.resume)
+        if run is None:
+            return None
+        if run["status"] == "error":
+            db.update_run_status(conn, args.resume, _resume_point(conn, args.resume))
+        return args.resume
+
+    run_id = str(uuid.uuid4())
+    db.create_run(conn, run_id, args.topic, args.niche)
+    for index, source in enumerate(args.source):
+        db.add_source(conn, run_id, index, source)
+    return run_id
+
+
+def _run_research_stage(conn, run_id):
+    run = db.get_run(conn, run_id)
+    if run["status"] != "researching":
+        source_texts = [s["cleaned_text"] for s in db.get_sources(conn, run_id)]
+        if run["status"] == "scripting":
+            # The script stage is about to actually execute using
+            # source_texts (see _run_script_stage's matching
+            # `run["status"] != "scripting"` skip-check) -- check the
+            # budget here, same as always. Any other status
+            # (storyboarding/generating/assembling/done) means the
+            # "polish" script stage is already persisted, so
+            # _run_script_stage will just return that persisted text and
+            # never touch source_texts at all -- re-running the budget
+            # check on that path can't protect anything and would only
+            # permanently brick an already-successful, already-resumable
+            # run if the budget constant is ever tightened later (Item 4).
+            _check_source_budget(source_texts)
+        return source_texts
+    print(f"run {run_id} — researching...")
+    source_texts = research.gather_sources(ORCHESTRATOR_BASE, conn, run_id)
+    # Checked here, after fetch/ingest (we need the real cleaned text to
+    # know its size) but strictly before the script stage's LLM calls —
+    # this is the "well before any LLM call is attempted" budget gate.
+    _check_source_budget(source_texts)
+    db.update_run_status(conn, run_id, "scripting")
+    return source_texts
+
+
+def _run_script_stage(conn, run_id, topic, source_texts):
+    run = db.get_run(conn, run_id)
+    if run["status"] != "scripting":
+        return db.get_script_stage(conn, run_id, "polish")
+    print(f"run {run_id} — scripting...")
+    polished = script_stages.run_script_chain(ORCHESTRATOR_BASE, conn, run_id, topic, source_texts)
+    db.update_run_status(conn, run_id, "storyboarding")
+    return polished
+
+
+def _run_storyboard_stage(conn, run_id, script_text, max_scenes=None) -> None:
+    run = db.get_run(conn, run_id)
+    if run["status"] != "storyboarding":
+        return
+    print(f"run {run_id} — storyboarding...")
+    scenes = storyboard.generate_storyboard(ORCHESTRATOR_BASE, script_text)
+    if max_scenes is not None:
+        scenes = scenes[:max_scenes]
+    db.save_scenes(conn, run_id, scenes)
+    db.update_run_status(conn, run_id, "generating")
+
+
+def _scene_by_index(conn, run_id, idx):
+    return next(s for s in db.get_scenes(conn, run_id) if s["scene_index"] == idx)
+
+
+def _generate_one_scene(conn, run_id, scene, work_dir) -> None:
+    idx = scene["scene_index"]
+
+    if scene["status"] in ("pending", "error"):
+        job_id = assets.submit_job(
+            ORCHESTRATOR_BASE, scene["media_type"], scene["visual_prompt"],
+            image_workflow="sdxl_txt2img.json", video_preset="fast",
+        )
+        db.update_scene(conn, run_id, idx, job_id=job_id, status="submitted")
+        scene = _scene_by_index(conn, run_id, idx)
+
+    if scene["status"] == "submitted":
+        timeout = 600 if scene["media_type"] == "image" else 1800
+        # A TimeoutError here means the job is still running, just slow to
+        # poll — let it propagate as-is and leave the scene at "submitted"
+        # with job_id intact, so a later --resume keeps polling the same
+        # still-running job instead of resubmitting a duplicate. Only a
+        # genuinely terminal non-"done" status (below) is a real failure.
+        job = assets.poll_job(ORCHESTRATOR_BASE, scene["job_id"], timeout_seconds=timeout)
+        if job["status"] != "done":
+            db.update_scene(conn, run_id, idx, status="error", job_id=None)
+            raise RuntimeError(
+                f"scene asset generation failed: job {scene['job_id']} "
+                f"status={job['status']} error={job.get('error')}"
+            )
+        host_paths = (job.get("result") or {}).get("host_paths") or []
+        if not host_paths:
+            # A "done" job with an empty host_paths list is just as
+            # terminal-and-dead as a job that reports an error status
+            # (see Item A / the sibling to C1): if we leave the scene at
+            # "submitted" pointing at this job, --resume polls the same
+            # corpse forever. Persist status="error", job_id=None so the
+            # "pending"/"error" dispatch branch above resubmits a fresh
+            # job on the next --resume, exactly like the non-"done"
+            # terminal case just above.
+            db.update_scene(conn, run_id, idx, status="error", job_id=None)
+            raise RuntimeError(f"scene asset generation returned no host_paths: job {scene['job_id']}")
+        asset = Path(host_paths[0])
+        asset_path = str(asset if asset.is_absolute() else (REPO_ROOT / asset).resolve())
+        db.update_scene(conn, run_id, idx, asset_path=asset_path, status="generated")
+        scene = _scene_by_index(conn, run_id, idx)
+
+    if scene["status"] == "generated":
+        audio_path = work_dir / f"scene_{idx:03d}_narration.wav"
+        duration = narration.synthesize_scene_audio(TTS_BASE, scene["narration_text"], audio_path)
+        db.update_scene(conn, run_id, idx, audio_path=str(audio_path), duration_seconds=duration, status="voiced")
+        scene = _scene_by_index(conn, run_id, idx)
+
+    if scene["status"] == "voiced":
+        segments = subtitles.transcribe_scene(STT_BASE, scene["audio_path"])
+        subtitle_path = work_dir / f"scene_{idx:03d}_segments.json"
+        subtitle_path.write_text(json.dumps(segments))
+        db.update_scene(conn, run_id, idx, subtitle_path=str(subtitle_path), status="ready")
+
+
+def _run_generating_stage(conn, run_id, work_dir) -> None:
+    run = db.get_run(conn, run_id)
+    if run["status"] != "generating":
+        return
+    scenes = db.get_scenes(conn, run_id)
+    total = len(scenes)
+    print(f"run {run_id} — generating {total} scene(s)...")
+    for scene in scenes:
+        started = time.monotonic()
+        _generate_one_scene(conn, run_id, scene, work_dir)
+        elapsed = time.monotonic() - started
+        print(f"scene {scene['scene_index'] + 1}/{total} ready ({elapsed:.1f}s)")
+    db.update_run_status(conn, run_id, "assembling")
+
+
+def _run_assembling_stage(conn, run_id, work_dir) -> tuple[Path, bool]:
+    """Returns (output_path, freshly_completed). freshly_completed is False
+    when a resumed run was already "done" before this call — in that case
+    callers must not re-log the completion event."""
+    run = db.get_run(conn, run_id)
+    if run["status"] == "done":
+        return Path(db.get_final_output(conn, run_id)["video_path"]), False
+
+    print(f"run {run_id} — assembling...")
+    scenes = db.get_scenes(conn, run_id)
+    for scene in scenes:
+        scene["segments"] = json.loads(Path(scene["subtitle_path"]).read_text())
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    output_path = OUTPUT_DIR / f"{run_id}.mp4"
+    # assemble_video renders to a temp path inside work_dir and only
+    # os.replace()s it onto output_path once every step (including
+    # subtitle burn-in) has succeeded, so a mid-assembly failure never
+    # leaves a partial file at the advertised output path.
+    assembly.assemble_video(scenes, work_dir, output_path)
+
+    sha256 = assembly._sha256_of(output_path)
+    db.save_final_output(conn, run_id, str(output_path), sha256)
+    db.update_run_status(conn, run_id, "done")
+    return output_path, True
+
+
+def _log_run_completed_event(conn, run_id, topic, niche, output_path) -> None:
+    """Best-effort: append one summary event to data/memory/events.jsonl,
+    matching orchestrator/memory/events.py's log_event JSONL format (one
+    JSON object per line: ts + event + merged fields). Reimplemented
+    locally rather than importing orchestrator.memory.events, preserving
+    this driver's HTTP-only contract with the orchestrator (see the
+    design spec's Future migration section — the driver never imports
+    orchestrator internals). Failures are swallowed, matching
+    log_event's own never-raises contract: this is a nice-to-have hook
+    for a future learning loop, not core pipeline correctness."""
+    try:
+        MEMORY_EVENTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
+            "event": "content_pipeline_run_completed",
+            "run_id": run_id,
+            "topic": topic,
+            "niche": niche,
+            "output_path": str(output_path),
+            "scene_count": len(db.get_scenes(conn, run_id)),
+        }
+        with MEMORY_EVENTS_PATH.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, sort_keys=True, default=str) + "\n")
+    except Exception:
+        pass
+
+
+def main(argv=None) -> int:
+    args = _parse_args(argv if argv is not None else sys.argv[1:])
+    conn = db.connect()
+    if args.resume and args.max_scenes is not None and db.get_scenes(conn, args.resume):
+        print(
+            f"run {args.resume} already has persisted scenes; "
+            "--max-scenes can only be applied before storyboarding",
+            file=sys.stderr,
+        )
+        return 2
+    run_id = _start_or_load_run(conn, args)
+    if run_id is None:
+        print(f"no such run: {args.resume}", file=sys.stderr)
+        return 1
+    run = db.get_run(conn, run_id)
+    print(f"run {run_id} — topic: {run['topic']!r} — status: {run['status']}")
+
+    work_dir = WORK_DIR_ROOT / run_id
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        source_texts = _run_research_stage(conn, run_id)
+        polished = _run_script_stage(conn, run_id, run["topic"], source_texts)
+        _run_storyboard_stage(conn, run_id, polished, args.max_scenes)
+        _run_generating_stage(conn, run_id, work_dir)
+        output_path, freshly_done = _run_assembling_stage(conn, run_id, work_dir)
+    except Exception as exc:
+        db.update_run_status(conn, run_id, "error")
+        print(f"run {run_id} failed: {exc}", file=sys.stderr)
+        print(traceback.format_exc(), file=sys.stderr)
+        print(f"resume with: scripts/run-content-pipeline --resume {run_id}", file=sys.stderr)
+        return 1
+
+    if freshly_done:
+        _log_run_completed_event(conn, run_id, run["topic"], run["niche"], output_path)
+
+    print(f"done: {output_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

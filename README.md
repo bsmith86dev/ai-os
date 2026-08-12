@@ -31,7 +31,8 @@ The running stack (Docker Compose):
 - **Qdrant** — vector memory
 - **LibreChat** — chat UI (port 3080)
 - **n8n** — low-code workflows
-- **ComfyUI** *(profile `gen`, opt-in)* — image generation
+- **ComfyUI** *(profile `gen`, opt-in)* — image and on-demand video generation (Wan 2.1/2.2)
+- **ai-job-worker** *(profile `gen`/`jobs`, opt-in)* — async image/video job execution
 
 ## Quick start
 
@@ -58,7 +59,10 @@ Start optional services only when you need them:
 | `./ai-stack hermes` | Hermes vLLM; stops competing heavy GPU containers first |
 | `./ai-stack coder` | Local Qwen2.5-Coder-7B vLLM; stops competing heavy GPU containers first |
 | `./ai-stack vision` | Vision vLLM; stops competing heavy GPU containers first |
-| `./ai-stack comfy` | ComfyUI; stops competing heavy GPU containers first |
+| `./ai-stack comfy` | ComfyUI interactive/UI access (127.0.0.1:8188); stops competing heavy GPU containers first |
+| `./ai-stack video` | On-demand video generation (ComfyUI + job worker, no published port); stops competing heavy GPU containers first |
+| `./ai-stack video-models <fast\|quality\|all>` | Download pinned, checksum-verified video models (no GPU) |
+| `./ai-stack video-signing-init` | Create the local C2PA signing identity for video (no GPU, no network) |
 | `./ai-stack voice` | CPU STT and TTS services |
 | `./ai-stack media` | Local media-router at http://127.0.0.1:8080 |
 | `./ai-stack detect` | CPU detection/OCR service |
@@ -69,7 +73,7 @@ The media-router is intentionally health-only: it supports local startup and
 packaging checks, while generation stays behind the orchestrator's GPU and
 provenance controls.
 
-Full walkthrough — including curl examples for chat, voice, image gen, detection, RAG, and agents — in **[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)**.
+Full walkthrough — including curl examples for chat, voice, image gen, video gen, detection, RAG, and agents — in **[docs/GETTING_STARTED.md](docs/GETTING_STARTED.md)**.
 
 ## Layout
 
@@ -110,7 +114,8 @@ Full walkthrough — including curl examples for chat, voice, image gen, detecti
 | Provenance / consent | ✅ | C2PA-style PNG metadata + HMAC consent tokens |
 | Voice loop (STT→LLM→TTS) | ✅ | One-call `/v1/voice/turn` |
 | Benchmarks | ✅ | `make bench` — LLM, detect, RAG, hardware |
-| Audio / video gen | ◐ | Future Phase — Stable Audio Open + AnimateDiff |
+| Video generation | ◐ | On-demand Wan 2.1 (fast) / Wan 2.2 (quality) via ComfyUI, watermarked + C2PA-signed. Code complete and tested; pending the runtime checkpoint (model download + GPU smoke test). |
+| Audio gen | ◐ | Future Phase — Stable Audio Open |
 | Windows tray client | ◐ | Future Phase — hotword + mic/speaker bridge |
 
 ## Safety & local-first commitments

@@ -38,3 +38,25 @@ Adding a new workflow
 2. **Save → Save (API Format)**.
 3. Drop the JSON here. Document it in the table above.
 4. Commit. The orchestrator picks it up at the next request without a rebuild.
+
+## Video (on-demand text-to-video)
+
+| File | Preset | Output | Model files |
+|---|---|---|---|
+| [wan21_t2v_fast_api.json](wan21_t2v_fast_api.json) | `fast` | 832×480, 81 frames @ 16 fps (~5.06s) | `diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors`, `vae/wan_2.1_vae.safetensors`, shared `text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors` |
+| [wan22_t2v_quality_api.json](wan22_t2v_quality_api.json) | `quality` | 1280×704, 81 frames @ 24 fps (~3.38s) | `diffusion_models/wan2.2_ti2v_5B_fp16.safetensors`, `vae/wan2.2_vae.safetensors`, shared text encoder above |
+
+Unlike the image workflows above, these are **fixed** — callers select a
+preset name only (`fast` or `quality`); the worker substitutes prompt, seed,
+and a job-scoped output prefix into a deep copy and rejects any
+caller-supplied workflow, model path, or dimensions. Model filenames are
+pinned in [`services/comfyui/video-models.json`](../../services/comfyui/video-models.json)
+by exact repository revision and SHA-256 — don't hand-edit either the JSON
+graphs or the manifest without updating
+[the design spec](../../docs/superpowers/specs/2026-08-02-on-demand-text-to-video-design.md).
+
+Provision the pinned model files with `./ai-stack video-models fast|quality|all`
+(no manual download or UI drag-and-drop). See
+[docs/GETTING_STARTED.md](../../docs/GETTING_STARTED.md) for the full
+end-to-end workflow, including the local C2PA signing identity and API
+usage.

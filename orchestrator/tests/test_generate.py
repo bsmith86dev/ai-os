@@ -4,9 +4,10 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-import main
+from tests.hermetic_orchestrator import load_hermetic_orchestrator_main
 
 
+main = load_hermetic_orchestrator_main()
 client = TestClient(main.app, raise_server_exceptions=False)
 
 

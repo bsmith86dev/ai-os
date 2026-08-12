@@ -22,6 +22,13 @@ printf '\n' >> "$AI_STACK_TEST_LOG"
 if [[ "${1:-}" == "inspect" ]]; then
   printf 'false\n'
 fi
+if [[ "${AI_STACK_TEST_FAIL_EXEC:-0}" == "1" ]]; then
+  for arg in "$@"; do
+    if [[ "$arg" == "exec" ]]; then
+      exit 1
+    fi
+  done
+fi
 EOF
 
 cat > "$BIN_DIR/curl" <<'EOF'
@@ -97,8 +104,99 @@ test_each_gpu_command_starts_only_its_target_without_dependencies() {
 hermes hermes-gpu ai-hermes-vllm
 coder coder-gpu ai-code-vllm
 vision vision ai-vision
-comfy gen comfyui
 EOF
+}
+
+test_comfy_starts_only_comfy_and_local_proxy() {
+  run_launcher "$LAUNCHER" comfy
+  assert_line "$compose_prefix --profile comfy-access up -d --no-deps comfyui comfyui-local-access"
+  assert_not_contains "$compose_prefix --profile gen up -d --no-deps comfyui"
+  assert_contains "curl -fsS --max-time 3 http://127.0.0.1:8188/"
+}
+
+test_video_starts_only_comfyui_then_worker_never_the_proxy() {
+  run_launcher "$LAUNCHER" video
+  assert_line "$compose_prefix stop ai-hermes-vllm"
+  assert_line "$compose_prefix stop ai-code-vllm"
+  assert_line "$compose_prefix stop ai-vision"
+  assert_line "$compose_prefix stop comfyui-local-access"
+  assert_line "$compose_prefix --profile gen up -d --no-deps comfyui"
+  assert_line "$compose_prefix --profile gen up -d --no-deps ai-job-worker"
+  assert_not_contains "up -d --no-deps comfyui comfyui-local-access"
+  assert_not_contains "up -d --no-deps comfyui-local-access"
+  local forbidden
+  for forbidden in ai-hermes-vllm ai-code-vllm ai-vision ai-stt ai-tts ai-detect media-router; do
+    assert_not_contains "up -d --no-deps $forbidden"
+  done
+  assert_not_contains "up -d $core_services"
+}
+
+test_video_readiness_failure_prevents_worker_start() {
+  reset_log
+  if AI_STACK_TEST_FAIL_EXEC=1 GPU_GEN_READY_TIMEOUT_SEC=0 "$LAUNCHER" video; then
+    fail "expected ./ai-stack video to fail when ComfyUI never becomes ready"
+  fi
+  assert_not_contains "--no-deps ai-job-worker"
+}
+
+test_video_models_delegates_to_provisioner_without_compose() {
+  reset_log
+  local output
+  if output="$("$LAUNCHER" video-models 2>&1)"; then
+    fail "expected ./ai-stack video-models (missing preset) to exit non-zero"
+  fi
+  [[ "$output" == *"Usage: provision-video-models"* ]] \
+    || fail "video-models did not delegate to scripts/provision-video-models"
+  [[ -s "$LOG_FILE" ]] && fail "video-models must never invoke Docker Compose"
+  return 0
+}
+
+test_video_models_rejects_invalid_argument_without_writing_anything() {
+  reset_log
+  if "$LAUNCHER" video-models bogus >/dev/null 2>&1; then
+    fail "expected ./ai-stack video-models bogus to exit non-zero"
+  fi
+  [[ -s "$LOG_FILE" ]] && fail "video-models must never invoke Docker Compose"
+  return 0
+}
+
+test_video_signing_init_delegates_without_compose() {
+  reset_log
+  local output
+  output="$("$LAUNCHER" video-signing-init --help 2>&1)"
+  [[ "$output" == *"Usage: init-c2pa"* ]] \
+    || fail "video-signing-init did not delegate to scripts/init-c2pa"
+  [[ -s "$LOG_FILE" ]] && fail "video-signing-init must never invoke Docker Compose"
+  return 0
+}
+
+test_video_status_delegates_before_env_and_docker_preflight() {
+  local isolated_root="$TEST_DIR/video-status-launcher"
+  local status_log="$TEST_DIR/video-status.log"
+  mkdir -p "$isolated_root/scripts"
+  cp "$LAUNCHER" "$isolated_root/ai-stack"
+  cat > "$isolated_root/scripts/video-status" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'video-status' > "$AI_STACK_VIDEO_STATUS_LOG"
+for arg in "$@"; do
+  printf ' %q' "$arg" >> "$AI_STACK_VIDEO_STATUS_LOG"
+done
+printf '\n' >> "$AI_STACK_VIDEO_STATUS_LOG"
+printf 'READY video prerequisites: fast\n'
+EOF
+  chmod +x "$isolated_root/ai-stack" "$isolated_root/scripts/video-status"
+  reset_log
+
+  AI_STACK_VIDEO_STATUS_LOG="$status_log" "$isolated_root/ai-stack" video-status \
+    >/dev/null
+
+  grep -Fx 'video-status' "$status_log" >/dev/null \
+    || fail "video-status did not delegate without arguments"
+  [[ ! -e "$isolated_root/.env" ]] \
+    || fail "isolated launcher unexpectedly has an .env"
+  [[ ! -s "$LOG_FILE" ]] \
+    || fail "video-status must never invoke Docker, curl, or nvidia-smi"
 }
 
 test_profile_commands_start_only_their_service_group() {
@@ -116,7 +214,7 @@ EOF
 
 test_gpu_stop_is_non_destructive() {
   run_launcher "$LAUNCHER" gpu-stop
-  assert_line "$compose_prefix stop ai-hermes-vllm ai-code-vllm ai-vision comfyui"
+  assert_line "$compose_prefix stop ai-hermes-vllm ai-code-vllm ai-vision comfyui comfyui-local-access"
   assert_not_contains ' down'
   assert_not_contains ' rm'
   assert_not_contains ' prune'
@@ -131,6 +229,13 @@ test_compatibility_shim_reaches_launcher() {
 test_config_uses_canonical_project
 test_core_is_limited_to_core_services
 test_each_gpu_command_starts_only_its_target_without_dependencies
+test_comfy_starts_only_comfy_and_local_proxy
+test_video_starts_only_comfyui_then_worker_never_the_proxy
+test_video_readiness_failure_prevents_worker_start
+test_video_models_delegates_to_provisioner_without_compose
+test_video_models_rejects_invalid_argument_without_writing_anything
+test_video_signing_init_delegates_without_compose
+test_video_status_delegates_before_env_and_docker_preflight
 test_profile_commands_start_only_their_service_group
 test_gpu_stop_is_non_destructive
 test_compatibility_shim_reaches_launcher

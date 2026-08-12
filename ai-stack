@@ -20,7 +20,7 @@ CORE_SERVICES=(
   librechat librechat-mongo ollama ai-litellm ai-orchestrator
   ai-graph-memory ai-causal-engine ai-nats
 )
-GPU_SERVICES=(ai-hermes-vllm ai-code-vllm ai-vision comfyui)
+GPU_SERVICES=(ai-hermes-vllm ai-code-vllm ai-vision comfyui comfyui-local-access)
 LEGACY_GPU_CONTAINERS=(hunyuanvideo ai-tts-clone)
 
 compose() {
@@ -64,6 +64,23 @@ start_gpu() {
   wait_url "$url" "$label" "$timeout"
 }
 
+# Polls readiness from inside the container itself (ComfyUI has no
+# published host port in video mode) instead of a host-side curl.
+wait_exec_ready() {
+  local service="$1" label="$2" timeout="$3"
+  local deadline=$((SECONDS + timeout))
+  until compose exec -T "$service" python3 -c \
+    'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8188/", timeout=3)' \
+    >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then
+      printf '%s\n' "$label did not become ready within ${timeout}s." >&2
+      return 1
+    fi
+    sleep 2
+  done
+  printf '%s\n' "$label is ready."
+}
+
 usage() {
   cat <<'EOF'
 Usage: ai-stack <command>
@@ -75,7 +92,22 @@ Commands:
   hermes      Start Hermes vLLM
   coder       Start coder vLLM
   vision      Start vision vLLM
-  comfy       Start ComfyUI
+  comfy       Start ComfyUI plus the localhost-only interactive access
+              proxy (127.0.0.1:8188). Exposes raw, unwatermarked ComfyUI
+              outputs locally. Not started by video jobs.
+  video       Start on-demand video generation: stop competing GPU
+              services, start only ComfyUI (no published port, no
+              interactive proxy), wait for readiness, then start the
+              CPU-only job worker. Submit jobs via the orchestrator API.
+  video-models <fast|quality|all>
+              Download pinned, checksum-verified video models (no GPU).
+              fast ~9.8 GB, quality ~18.1 GB, all ~21.24 GB deduplicated.
+  video-status
+              Check fast video models and the C2PA signing identity without
+              Docker, GPU access, network activity, or filesystem changes.
+  video-signing-init
+              Create the local, self-signed C2PA signing identity used to
+              watermark and sign generated video (no GPU, no network).
   voice       Start STT and TTS
   media       Start media router
   detect      Start detection service
@@ -85,6 +117,23 @@ Commands:
   help        Show this help
 EOF
 }
+
+# Provisioning, signing setup, and read-only prerequisite status need neither
+# Docker nor .env. Dispatch them before preflight so they never invoke Compose.
+case "${1:-help}" in
+  video-models)
+    shift
+    exec "$ROOT_DIR/scripts/provision-video-models" "$@"
+    ;;
+  video-signing-init)
+    shift
+    exec "$ROOT_DIR/scripts/init-c2pa" "$@"
+    ;;
+  video-status)
+    shift
+    exec "$ROOT_DIR/scripts/video-status" "$@"
+    ;;
+esac
 
 [[ -f "$ROOT_DIR/.env" ]] || { printf '%s\n' "Missing $ROOT_DIR/.env" >&2; exit 1; }
 command -v docker >/dev/null
@@ -97,7 +146,17 @@ case "${1:-help}" in
   hermes) start_gpu ai-hermes-vllm hermes-gpu http://127.0.0.1:8007/v1/models ai-hermes-vllm 1200 ;;
   coder) start_gpu ai-code-vllm coder-gpu http://127.0.0.1:8010/v1/models ai-code-vllm 1200 ;;
   vision) start_gpu ai-vision vision http://127.0.0.1:8002/v1/models ai-vision 1200 ;;
-  comfy) start_gpu comfyui gen http://127.0.0.1:8188/ ai-comfyui 600 ;;
+  comfy)
+    stop_competing_gpu comfyui
+    compose --profile comfy-access up -d --no-deps comfyui comfyui-local-access
+    wait_url http://127.0.0.1:8188/ ai-comfyui 600
+    ;;
+  video)
+    stop_competing_gpu comfyui
+    compose --profile gen up -d --no-deps comfyui
+    wait_exec_ready comfyui ai-comfyui "${GPU_GEN_READY_TIMEOUT_SEC:-120}"
+    compose --profile gen up -d --no-deps ai-job-worker
+    ;;
   voice) compose --profile voice up -d --no-deps ai-stt ai-tts ;;
   media) compose --profile media up -d --no-deps media-router ;;
   detect) compose --profile detect up -d --no-deps ai-detect ;;

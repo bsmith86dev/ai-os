@@ -12,6 +12,8 @@ class JobType(str, Enum):
 class JobStatus(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
+    CANCEL_REQUESTED = "cancel_requested"
+    CANCELLED = "cancelled"
     DONE = "done"
     ERROR = "error"
 

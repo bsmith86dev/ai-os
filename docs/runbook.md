@@ -314,6 +314,108 @@ cache repair or image replacement.
 
 ---
 
+## Video generation
+
+**Missing model file**
+
+```
+ERROR: existing file does not match the pinned size/checksum ...
+```
+or the job errors before submission. Run the provisioner for the preset you
+need; it is safe to re-run and skips files that already match:
+
+```bash
+./ai-stack video-models fast
+./ai-stack video-models quality
+```
+
+**Checksum mismatch on an existing file**
+
+The provisioner **never overwrites or deletes** a mismatched file — move or
+remove it manually, then re-run `video-models`:
+
+```bash
+mv data/comfyui/ComfyUI/models/<path> data/comfyui/ComfyUI/models/<path>.bad
+./ai-stack video-models <preset>
+```
+
+**Signing identity missing or invalid**
+
+Video jobs fail closed (no unsigned output is ever published) if
+`secrets/c2pa/private-key.pem` / `certificate.pem` are missing or unreadable:
+
+```bash
+./ai-stack video-signing-init
+```
+
+Idempotent — running it again with a valid identity in place does nothing
+and never prints the private key. If it refuses with "unexpected content",
+something other than the two identity files is in `secrets/c2pa/`; move it
+aside and re-run.
+
+**ComfyUI node-compatibility error**
+
+The curated workflows require specific native nodes (`EmptyHunyuanLatentVideo`,
+`Wan22ImageToVideoLatent`, `CreateVideo`, `SaveVideo`, …). A missing-node error
+means the ComfyUI image/source is out of date relative to
+[the design spec](superpowers/specs/2026-08-02-on-demand-text-to-video-design.md).
+Do not hand-edit the workflow JSON to work around it — rebuild the pinned
+image instead:
+
+```bash
+./ai-stack compose --profile gen build comfyui
+```
+
+**Cancellation**
+
+```bash
+curl -s -X POST http://127.0.0.1:8001/v1/jobs/<job-id>/cancel | jq .
+```
+A `queued` job becomes `cancelled` immediately; a `running` job becomes
+`cancel_requested` and then `cancelled` once the worker observes it. No
+partial or unsigned output is ever published for a cancelled job.
+
+**Timeout**
+
+Fast jobs are bounded at 1800s, quality at 3600s, from job submission. A
+timeout produces a job `error`, never a partial result. Check
+`./ai-stack gpu-status` for stuck GPU state and `./ai-stack compose logs
+--tail=200 ai-job-worker` for the underlying ComfyUI error.
+
+**VRAM / OOM**
+
+Same diagnosis as [Model fails to load](#model-fails-to-load) above — check
+`nvidia-smi` via `./ai-stack gpu-status` and the worker/ComfyUI logs. Only
+one heavy-VRAM workload runs at a time; a stuck previous workload can be
+cleared with `./ai-stack gpu-stop`.
+
+**Output path / "video not found"**
+
+`GET /v1/jobs/<job-id>/video` only ever serves the canonical verified final
+(`data/video/verified/aios_video_<job-id>.mp4`) for a job that is `type:
+video`, `status: done`, and has verified provenance — never a raw ComfyUI
+output, a `.partial` file, or a caller-supplied path. A 404 here means the
+job isn't in that exact state; check `GET /v1/jobs/<job-id>` first.
+
+**Idle shutdown didn't happen / happened too soon**
+
+ComfyUI stops automatically `GPU_GEN_IDLE_STOP_SEC` seconds (default 120)
+after the last generation lease releases, and only if no new job started in
+that window. Set `GPU_GEN_IDLE_STOP_SEC=0` in `.env` to disable it entirely
+for troubleshooting. This never restores a previously evicted workload.
+
+**Rollback**
+
+Stops the video workload without deleting any downloaded model, generated
+clip, or the signing identity:
+
+```bash
+./ai-stack gpu-stop
+./ai-stack compose stop ai-job-worker
+```
+
+---
+
 ## Voice clone refuses to start
 
 The consent-gated clone service is separate from canonical `./ai-stack voice`.
@@ -383,6 +485,7 @@ approval.
 | Canonical config fails | `./ai-stack config` |
 | Service is stopped or unhealthy | `./ai-stack status` |
 | Heavy service times out or OOMs | `./ai-stack gpu-status` and scoped service logs |
+| Video job stuck, errors, or won't verify | [Video generation](#video-generation) |
 | Chat returns a model error | `./ai-stack compose logs --tail=100 ai-orchestrator` |
 | n8n is unreachable locally | Inspect `ai-n8n` port bindings; do not add a public route |
 | media-router import fails | Inspect its working directory, command, and package layout |

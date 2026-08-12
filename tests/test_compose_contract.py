@@ -48,6 +48,14 @@ def _bind_source(service: dict, target: str) -> str:
     return matching_sources[0]
 
 
+def _mount(service: dict, target: str) -> dict:
+    matches = [
+        volume for volume in service.get("volumes", []) if volume.get("target") == target
+    ]
+    assert len(matches) == 1, f"expected exactly one mount for {target}"
+    return matches[0]
+
+
 def test_bind_mounts_resolve_from_repository_root(compose_config: dict) -> None:
     services = compose_config["services"]
     expected_mounts = (
@@ -158,3 +166,111 @@ def test_coder_defaults_to_practical_eight_k_context(
     coder_command = rendered_coder_service["command"]
     max_model_len_flag = coder_command.index("--max-model-len")
     assert coder_command[max_model_len_flag + 1] == "8192"
+
+
+def test_video_worker_has_narrow_mounts_and_no_host_or_model_control(
+    compose_config: dict,
+) -> None:
+    worker = compose_config["services"]["ai-job-worker"]
+
+    assert worker.get("ports", []) == []
+    assert worker["build"] == {
+        "context": "/home/workbench/ai-os",
+        "dockerfile": "services/job-worker/Dockerfile",
+    }
+    assert _mount(worker, "/workflows")["read_only"] is True
+    raw = _mount(worker, "/raw-video")
+    assert raw["type"] == "volume"
+    assert raw["source"] == "video_raw_staging"
+    assert raw["read_only"] is True
+    verified = _mount(worker, "/verified-video")
+    assert verified["type"] == "bind"
+    assert verified["source"] == (
+        "/home/workbench/ai-os/data/video/verified"
+    )
+    assert verified.get("read_only", False) is False
+    assert _mount(worker, "/memory").get("read_only", False) is False
+    for target in (
+        "/run/secrets/c2pa/private-key.pem",
+        "/run/secrets/c2pa/certificate.pem",
+        "/run/secrets/c2pa/root-certificate.pem",
+    ):
+        secret = _mount(worker, target)
+        assert secret["read_only"] is True
+        assert secret["type"] == "bind"
+        assert secret["bind"]["create_host_path"] is False
+    assert worker["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in worker["security_opt"]
+    assert worker["read_only"] is True
+    assert any(value.startswith("/tmp:") for value in worker["tmpfs"])
+
+    forbidden_targets = {
+        "/var/run/docker.sock",
+        "/comfyui",
+        "/models",
+        "/hf-cache",
+        "/host",
+    }
+    assert not forbidden_targets.intersection(
+        volume["target"] for volume in worker.get("volumes", [])
+    )
+
+
+def test_raw_staging_is_not_served_and_verified_finals_are_read_only_to_api(
+    compose_config: dict,
+) -> None:
+    services = compose_config["services"]
+    comfy = services["comfyui"]
+    orchestrator = services["ai-orchestrator"]
+
+    assert comfy.get("ports", []) == []
+    assert set(comfy["networks"]) == {"generation-network"}
+    raw = _mount(comfy, "/comfyui/ComfyUI/output/video")
+    assert raw["type"] == "volume"
+    assert raw["source"] == "video_raw_staging"
+    assert raw.get("read_only", False) is False
+
+    assert "/raw-video" not in {
+        volume["target"] for volume in orchestrator.get("volumes", [])
+    }
+    verified = _mount(orchestrator, "/verified-video")
+    assert verified["type"] == "bind"
+    assert verified["read_only"] is True
+    assert verified["source"] == "/home/workbench/ai-os/data/video/verified"
+    assert "/verified-video" not in {
+        volume["target"] for volume in comfy.get("volumes", [])
+    }
+    assert _mount(orchestrator, "/comfy-images")["read_only"] is True
+    assert set(orchestrator["networks"]) == {"ai-network", "generation-network"}
+
+
+def test_generation_network_is_internal_without_worker_or_nats_host_egress(
+    compose_config: dict,
+) -> None:
+    assert compose_config["networks"]["generation-network"]["internal"] is True
+    services = compose_config["services"]
+    assert set(services["ai-job-worker"]["networks"]) == {"generation-network"}
+    assert set(services["ai-nats"]["networks"]) == {"generation-network"}
+    assert services["ai-nats"].get("ports", []) == []
+    assert set(services["ai-orchestrator"]["networks"]) == {
+        "ai-network", "generation-network"
+    }
+
+
+def test_comfyui_local_access_is_cpu_only_profile_gated_and_loopback_only(
+    compose_config: dict,
+) -> None:
+    proxy = compose_config["services"]["comfyui-local-access"]
+
+    assert proxy["profiles"] == ["comfy-access"]
+    assert "gpus" not in proxy
+    assert set(proxy["networks"]) == {"generation-network"}
+    assert proxy["ports"] == [
+        {
+            "mode": "ingress",
+            "target": 8188,
+            "published": "8188",
+            "protocol": "tcp",
+            "host_ip": "127.0.0.1",
+        }
+    ]
