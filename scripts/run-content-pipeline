@@ -26,7 +26,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-from content_pipeline import assembly, assets, db, narration, research, script_stages, storyboard, subtitles  # noqa: E402
+from content_pipeline import assembly, assets, db, narration, profiles, research, script_stages, storyboard, subtitles  # noqa: E402
 
 ORCHESTRATOR_BASE = os.getenv("ORCHESTRATOR_BASE_URL", "http://127.0.0.1:8001")
 TTS_BASE = os.getenv("CONTENT_PIPELINE_TTS_BASE", "http://127.0.0.1:8004")
@@ -54,6 +54,11 @@ def _parse_args(argv):
     )
     parser.add_argument("--niche", default="tech-ai-news")
     parser.add_argument("--resume", metavar="RUN_ID", help="Resume an existing run by ID")
+    parser.add_argument(
+        "--quality-profile",
+        choices=profiles.PROFILES,
+        help="Persisted quality contract for a new run; must match when resuming",
+    )
     parser.add_argument(
         "--max-scenes",
         type=int,
@@ -101,15 +106,18 @@ def _start_or_load_run(conn, args):
         run = db.get_run(conn, args.resume)
         if run is None:
             return None
+        if args.quality_profile is not None and args.quality_profile != run["quality_profile"]:
+            return run
         if run["status"] == "error":
             db.update_run_status(conn, args.resume, _resume_point(conn, args.resume))
-        return args.resume
+            run = db.get_run(conn, args.resume)
+        return run
 
     run_id = str(uuid.uuid4())
-    db.create_run(conn, run_id, args.topic, args.niche)
+    db.create_run(conn, run_id, args.topic, args.niche, quality_profile=args.quality_profile or "fast")
     for index, source in enumerate(args.source):
         db.add_source(conn, run_id, index, source)
-    return run_id
+    return db.get_run(conn, run_id)
 
 
 def _run_research_stage(conn, run_id):
@@ -300,11 +308,18 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
         return 2
-    run_id = _start_or_load_run(conn, args)
-    if run_id is None:
+    run = _start_or_load_run(conn, args)
+    if run is None:
         print(f"no such run: {args.resume}", file=sys.stderr)
         return 1
-    run = db.get_run(conn, run_id)
+    if args.resume and args.quality_profile is not None and args.quality_profile != run["quality_profile"]:
+        print(
+            f"requested quality profile {args.quality_profile!r} does not match persisted profile "
+            f"{run['quality_profile']!r} for run {run['id']}",
+            file=sys.stderr,
+        )
+        return 2
+    run_id = run["id"]
     print(f"run {run_id} — topic: {run['topic']!r} — status: {run['status']}")
 
     work_dir = WORK_DIR_ROOT / run_id

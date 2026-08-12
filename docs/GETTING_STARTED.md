@@ -417,6 +417,21 @@ scripts/run-content-pipeline \
   --source "pasted notes about what changed"
 ```
 
+This defaults to the persisted `fast` quality profile. To create a run with
+the opt-in `polished` contract, select it explicitly:
+
+```bash
+scripts/run-content-pipeline \
+  --topic "Pi-hole 6 Released" \
+  --source "https://example.com/pihole-6-release-notes" \
+  --quality-profile polished
+```
+
+`polished` records its higher-quality contract now, but its required runtime
+backends are not ready until later milestones. Resume commands use the profile
+stored on the run; an explicit `--quality-profile` must match that stored
+profile.
+
 For a bounded local smoke run, limit the newly generated storyboard before its
 scenes are persisted:
 

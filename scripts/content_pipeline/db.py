@@ -12,7 +12,11 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from content_pipeline.profiles import get_profile
+
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "data" / "content" / "pipeline.sqlite"
+
+_SCHEMA_VERSION = 1
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -21,7 +25,13 @@ CREATE TABLE IF NOT EXISTS runs (
     niche TEXT NOT NULL DEFAULT 'tech-ai-news',
     status TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    quality_profile TEXT,
+    narration_backend TEXT,
+    voice_profile_id TEXT,
+    image_workflow TEXT,
+    hero_video_preset TEXT,
+    prompt_contract_version TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sources (
@@ -53,6 +63,18 @@ CREATE TABLE IF NOT EXISTS scenes (
     subtitle_path TEXT,
     duration_seconds REAL,
     status TEXT NOT NULL,
+    narration_status TEXT,
+    subtitle_status TEXT,
+    anchor_status TEXT,
+    motion_status TEXT,
+    anchor_job_id TEXT,
+    motion_job_id TEXT,
+    anchor_path TEXT,
+    motion_path TEXT,
+    anchor_ref_json TEXT,
+    visual_seed INTEGER,
+    hero_motion INTEGER,
+    motion_style TEXT,
     PRIMARY KEY (run_id, scene_index)
 );
 
@@ -67,6 +89,76 @@ CREATE TABLE IF NOT EXISTS final_output (
 
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return any(row[1] == column for row in conn.execute(f"PRAGMA table_info({table})"))
+
+
+def _add_missing_columns(
+    conn: sqlite3.Connection,
+    table: str,
+    columns: tuple[tuple[str, str], ...],
+) -> None:
+    for column, definition in columns:
+        # Re-inspect immediately before every ALTER so an interrupted or
+        # partially applied historical migration remains safely additive.
+        if not _has_column(conn, table, column):
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version >= _SCHEMA_VERSION:
+        return
+
+    fast = get_profile("fast")
+    conn.execute("BEGIN")
+    try:
+        _add_missing_columns(conn, "runs", _RUN_PROFILE_COLUMNS)
+        _add_missing_columns(conn, "scenes", _SCENE_PROGRESS_COLUMNS)
+        conn.execute(
+            """
+            UPDATE runs
+            SET quality_profile = COALESCE(quality_profile, ?),
+                narration_backend = COALESCE(narration_backend, ?),
+                voice_profile_id = COALESCE(voice_profile_id, ?),
+                image_workflow = COALESCE(image_workflow, ?),
+                hero_video_preset = COALESCE(hero_video_preset, ?),
+                prompt_contract_version = COALESCE(prompt_contract_version, ?)
+            """,
+            (
+                fast.name,
+                fast.narration_backend,
+                fast.voice_profile_id,
+                fast.image_workflow,
+                fast.hero_video_preset,
+                fast.prompt_contract_version,
+            ),
+        )
+        conn.execute(
+            "UPDATE scenes SET narration_status = CASE WHEN audio_path IS NULL THEN 'pending' ELSE 'done' END "
+            "WHERE narration_status IS NULL"
+        )
+        conn.execute(
+            "UPDATE scenes SET subtitle_status = CASE WHEN subtitle_path IS NULL THEN 'pending' ELSE 'done' END "
+            "WHERE subtitle_status IS NULL"
+        )
+        conn.execute(
+            "UPDATE scenes SET anchor_status = CASE WHEN asset_path IS NULL THEN 'pending' ELSE 'done' END "
+            "WHERE anchor_status IS NULL"
+        )
+        conn.execute("UPDATE scenes SET motion_status = 'pending' WHERE motion_status IS NULL")
+        conn.execute(
+            "UPDATE scenes SET anchor_path = asset_path "
+            "WHERE anchor_path IS NULL AND asset_path IS NOT NULL"
+        )
+        conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+    except Exception:
+        conn.rollback()
+        raise
+    else:
+        conn.commit()
 
 
 # Every scenes column that update_scene is allowed to write, per the
@@ -86,7 +178,43 @@ _ALLOWED_SCENE_UPDATE_COLUMNS = {
     "subtitle_path",
     "duration_seconds",
     "status",
+    "narration_status",
+    "subtitle_status",
+    "anchor_status",
+    "motion_status",
+    "anchor_job_id",
+    "motion_job_id",
+    "anchor_path",
+    "motion_path",
+    "anchor_ref_json",
+    "visual_seed",
+    "hero_motion",
+    "motion_style",
 }
+
+_RUN_PROFILE_COLUMNS = (
+    ("quality_profile", "TEXT"),
+    ("narration_backend", "TEXT"),
+    ("voice_profile_id", "TEXT"),
+    ("image_workflow", "TEXT"),
+    ("hero_video_preset", "TEXT"),
+    ("prompt_contract_version", "TEXT"),
+)
+
+_SCENE_PROGRESS_COLUMNS = (
+    ("narration_status", "TEXT"),
+    ("subtitle_status", "TEXT"),
+    ("anchor_status", "TEXT"),
+    ("motion_status", "TEXT"),
+    ("anchor_job_id", "TEXT"),
+    ("motion_job_id", "TEXT"),
+    ("anchor_path", "TEXT"),
+    ("motion_path", "TEXT"),
+    ("anchor_ref_json", "TEXT"),
+    ("visual_seed", "INTEGER"),
+    ("hero_motion", "INTEGER"),
+    ("motion_style", "TEXT"),
+)
 
 
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
@@ -101,15 +229,41 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(_SCHEMA)
+    _migrate(conn)
     return conn
 
 
-def create_run(conn: sqlite3.Connection, run_id: str, topic: str, niche: str) -> None:
+def create_run(
+    conn: sqlite3.Connection,
+    run_id: str,
+    topic: str,
+    niche: str,
+    *,
+    quality_profile: str = "fast",
+) -> None:
+    profile = get_profile(quality_profile)
     now = _now()
     conn.execute(
-        "INSERT INTO runs (id, topic, niche, status, created_at, updated_at) "
-        "VALUES (?, ?, ?, 'researching', ?, ?)",
-        (run_id, topic, niche, now, now),
+        """
+        INSERT INTO runs (
+            id, topic, niche, status, created_at, updated_at,
+            quality_profile, narration_backend, voice_profile_id,
+            image_workflow, hero_video_preset, prompt_contract_version
+        ) VALUES (?, ?, ?, 'researching', ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            run_id,
+            topic,
+            niche,
+            now,
+            now,
+            profile.name,
+            profile.narration_backend,
+            profile.voice_profile_id,
+            profile.image_workflow,
+            profile.hero_video_preset,
+            profile.prompt_contract_version,
+        ),
     )
     conn.commit()
 
@@ -178,8 +332,9 @@ def save_scenes(conn: sqlite3.Connection, run_id: str, scenes: list[dict[str, An
     for scene in scenes:
         conn.execute(
             "INSERT INTO scenes "
-            "  (run_id, scene_index, narration_text, visual_prompt, media_type, status) "
-            "VALUES (?, ?, ?, ?, ?, 'pending')",
+            "  (run_id, scene_index, narration_text, visual_prompt, media_type, status, "
+            "   narration_status, subtitle_status, anchor_status, motion_status) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', 'pending', 'pending', 'pending', 'pending')",
             (
                 run_id, scene["index"], scene["narration_text"],
                 scene["visual_prompt"], scene["media_type"],

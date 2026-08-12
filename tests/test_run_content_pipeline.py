@@ -123,6 +123,134 @@ def test_resume_skips_already_completed_stages(monkeypatch, driver):
     assert db.get_run(conn, run_id)["status"] == "done"
 
 
+def test_resume_loads_persisted_polished_profile_without_running_stages(monkeypatch, driver):
+    """Resume must carry the run's stored backend snapshot, not recreate fast defaults."""
+    conn = db.connect()
+    run_id = "polished-run"
+    db.create_run(conn, run_id, "Topic", "tech-ai-news", quality_profile="polished")
+
+    def fail_if_stage_runs(*args, **kwargs):
+        raise AssertionError("loading a resumed run must not call a pipeline stage")
+
+    monkeypatch.setattr(driver.research, "gather_sources", fail_if_stage_runs)
+    monkeypatch.setattr(driver.script_stages, "run_script_chain", fail_if_stage_runs)
+
+    run = driver._start_or_load_run(conn, driver._parse_args(["--resume", run_id]))
+
+    assert run["id"] == run_id
+    assert run["quality_profile"] == "polished"
+    assert run["narration_backend"] == "xtts-v2"
+    assert run["voice_profile_id"] == "self_natural"
+    assert run["image_workflow"] == "flux_cinematic_16x9.json"
+    assert run["hero_video_preset"] == "quality-i2v"
+    assert run["prompt_contract_version"] == "cinematic-photoreal-v1"
+
+
+def test_omitted_quality_profile_stores_fast(monkeypatch, driver):
+    """A new CLI run without the option must persist the fast contract."""
+    _stub_all_stages(monkeypatch, driver)
+
+    exit_code = driver.main(["--topic", "Topic", "--source", "notes"])
+
+    assert exit_code == 0
+    conn = db.connect()
+    run = conn.execute("SELECT quality_profile FROM runs").fetchone()
+    assert run["quality_profile"] == "fast"
+
+
+def test_polished_quality_profile_stores_resolved_snapshot(monkeypatch, driver):
+    """Selecting polished must store its immutable resolved fields on the run."""
+    _stub_all_stages(monkeypatch, driver)
+
+    exit_code = driver.main([
+        "--topic", "Topic", "--source", "notes", "--quality-profile", "polished",
+    ])
+
+    assert exit_code == 0
+    conn = db.connect()
+    run = conn.execute(
+        """SELECT quality_profile, narration_backend, voice_profile_id,
+                  image_workflow, hero_video_preset, prompt_contract_version
+           FROM runs"""
+    ).fetchone()
+    assert dict(run) == {
+        "quality_profile": "polished",
+        "narration_backend": "xtts-v2",
+        "voice_profile_id": "self_natural",
+        "image_workflow": "flux_cinematic_16x9.json",
+        "hero_video_preset": "quality-i2v",
+        "prompt_contract_version": "cinematic-photoreal-v1",
+    }
+
+
+def test_unknown_quality_profile_exits_before_creating_a_run(driver, capsys):
+    """Parser validation must reject unknown names before any run exists."""
+    with pytest.raises(SystemExit) as exc_info:
+        driver.main(["--topic", "Topic", "--quality-profile", "unknown"])
+
+    assert exc_info.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+    conn = db.connect()
+    assert conn.execute("SELECT COUNT(*) AS count FROM runs").fetchone()["count"] == 0
+
+
+def test_resume_profile_omitted_uses_persisted_profile(monkeypatch, driver):
+    """Omitting the option on resume must preserve the run's polished contract."""
+    _stub_all_stages(monkeypatch, driver)
+    conn = db.connect()
+    run_id = "polished-resume"
+    db.create_run(conn, run_id, "Topic", "tech-ai-news", quality_profile="polished")
+    db.add_source(conn, run_id, 0, "notes")
+    db.save_source_cleaned_text(conn, run_id, 0, "source text")
+    db.save_script_stage(conn, run_id, "polish", "polished script")
+    db.update_run_status(conn, run_id, "storyboarding")
+
+    exit_code = driver.main(["--resume", run_id])
+
+    assert exit_code == 0
+    assert db.get_run(conn, run_id)["quality_profile"] == "polished"
+
+
+def test_resume_profile_explicit_mismatch_rejects_before_any_stage(monkeypatch, driver, capsys):
+    """An explicit conflicting resume profile must not reach stage HTTP work."""
+    conn = db.connect()
+    run_id = "polished-resume"
+    db.create_run(conn, run_id, "Topic", "tech-ai-news", quality_profile="polished")
+
+    def fail_if_stage_runs(*args, **kwargs):
+        raise AssertionError("profile mismatch must reject before any stage HTTP call")
+
+    monkeypatch.setattr(driver.research, "gather_sources", fail_if_stage_runs)
+
+    exit_code = driver.main(["--resume", run_id, "--quality-profile", "fast"])
+
+    assert exit_code == 2
+    assert "does not match persisted profile" in capsys.readouterr().err
+    assert db.get_run(conn, run_id)["status"] == "researching"
+
+
+def test_resume_profile_mismatch_leaves_errored_run_unchanged(monkeypatch, driver, capsys):
+    """A rejected mismatch must not recover or otherwise mutate an errored run."""
+    conn = db.connect()
+    run_id = "errored-polished-resume"
+    db.create_run(conn, run_id, "Topic", "tech-ai-news", quality_profile="polished")
+    db.add_source(conn, run_id, 0, "notes")
+    db.save_source_cleaned_text(conn, run_id, 0, "source text")
+    db.update_run_status(conn, run_id, "error")
+    before = db.get_run(conn, run_id)
+
+    def fail_if_stage_runs(*args, **kwargs):
+        raise AssertionError("profile mismatch must reject before any stage HTTP call")
+
+    monkeypatch.setattr(driver, "_run_research_stage", fail_if_stage_runs)
+
+    exit_code = driver.main(["--resume", run_id, "--quality-profile", "fast"])
+
+    assert exit_code == 2
+    assert "does not match persisted profile" in capsys.readouterr().err
+    assert db.get_run(conn, run_id) == before
+
+
 def _seed_generating_run(conn, run_id):
     db.create_run(conn, run_id, "Topic", "tech-ai-news")
     db.add_source(conn, run_id, 0, "https://example.com/a")
