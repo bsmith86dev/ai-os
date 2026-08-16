@@ -18,8 +18,8 @@ services:
       - DATA_DIR=/data
       - ASSIGN_MOUNT=/assignments
     volumes:
-      - ./data/assignment-api:/data
-      - ./assignments:/assignments:ro
+      - /home/workbench/ai-os/data/assignment-api:/data
+      - /home/workbench/ai-os/assignments:/assignments:ro
     depends_on:
       rag-worker:
         condition: service_started

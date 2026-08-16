@@ -17,7 +17,7 @@ services:
       HF_HOME: /cache
       CUDA_VISIBLE_DEVICES: ""
     volumes:
-      - ./hf-cache:/cache
+      - /home/workbench/ai-os/hf-cache:/cache
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
       interval: 30s
@@ -40,7 +40,7 @@ services:
       HF_HOME: /cache
       CUDA_VISIBLE_DEVICES: ""
     volumes:
-      - ./hf-cache:/cache
+      - /home/workbench/ai-os/hf-cache:/cache
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
       interval: 30s

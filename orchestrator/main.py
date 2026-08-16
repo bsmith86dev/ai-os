@@ -71,6 +71,12 @@ class ChatRequest(BaseModel):
     messages: list
     stream: bool = False
 
+    # OpenAI-compatible tool calling.
+    # LibreChat sends MCP tool definitions through these fields.
+    tools: list | None = None
+    tool_choice: object | None = None
+    parallel_tool_calls: bool | None = None
+
 
 class GenerateRequest(BaseModel):
     type: str | None = None  # "chat", "image", or "video"
@@ -94,8 +100,10 @@ class GenerateRequest(BaseModel):
         request_type = data.get("type")
         prompt = data.get("prompt")
         is_video = request_type == "video"
+
         if request_type is None and isinstance(prompt, str):
             is_video = classify_generate_intent(prompt) == "video"
+
         if not is_video:
             return handler(data)
 
@@ -103,6 +111,7 @@ class GenerateRequest(BaseModel):
             "type": request_type,
             "prompt": prompt if isinstance(prompt, str) else None,
         }
+
         request = handler(sanitized)
         request._raw_video_params = {
             key: value for key, value in data.items() if key != "type"
@@ -135,12 +144,14 @@ class GPUReleaseRequest(BaseModel):
 async def startup_event():
     init_qdrant()
     log_event("orchestrator_started")
+
     # Initialize NATS job system (async, in the FastAPI event loop).
     try:
         await bus.connect()
         log_event("nats_connected")
     except Exception as e:
         log_event("nats_init_failed", error=str(e))
+
 
 @app.on_event("shutdown")
 def shutdown_event():
@@ -154,16 +165,7 @@ def healthz():
 
 @app.get("/v1/models")
 def list_models():
-    """OpenAI-compatible models endpoint for model discovery.
-
-    Returns all models available via LiteLLM routing:
-    - local-hermes, local-llm (LLM lane)
-    - local-vision (VISION lane)
-    - local-coder, local-reasoner, local-agent (CODER lane)
-
-    Used by clients like pydantic-ai to discover available models
-    during initialization.
-    """
+    """OpenAI-compatible models endpoint for model discovery."""
     return {
         "object": "list",
         "data": [
@@ -239,13 +241,16 @@ def _extract_user_message(messages: list) -> str:
     """Extract text from the last OpenAI-format chat message."""
     if not messages or not isinstance(messages[-1], dict):
         return ""
+
     content = messages[-1].get("content", "") or ""
+
     if isinstance(content, list):
         return " ".join(
             part.get("text", "")
             for part in content
             if isinstance(part, dict) and part.get("type") == "text"
         )
+
     return content
 
 
@@ -269,6 +274,7 @@ async def chat(req: ChatRequest):
         output_text=_response_text(response),
         latency_ms=latency_ms,
     )
+
     return response
 
 
@@ -277,12 +283,16 @@ def _has_image(messages: list) -> bool:
     for msg in messages:
         if not isinstance(msg, dict):
             continue
+
         content = msg.get("content")
+
         if not isinstance(content, list):
             continue
+
         for part in content:
             if isinstance(part, dict) and part.get("type") == "image_url":
                 return True
+
     return False
 
 
@@ -291,34 +301,58 @@ async def _chat_dispatch(req: ChatRequest, user_message: str):
         return openai_response("No messages provided.")
 
     # Any attached image forces the vision lane, even if the user picked a
-    # text-only model — otherwise the image is silently dropped by Ollama.
+    # text-only model.
+    #
     # respond_as preserves the caller's requested model name in the response,
-    # so LibreChat's agents-client doesn't reject the chunks on model mismatch.
+    # so LibreChat's agent client does not reject chunks on model mismatch.
     if _has_image(req.messages):
-        return route("local-vision", req.messages, gpu_lane="VISION", timeout=300, stream=req.stream, respond_as=req.model)
+        return route(
+            "local-vision",
+            req.messages,
+            gpu_lane="VISION",
+            timeout=300,
+            stream=req.stream,
+            respond_as=req.model,
+            tools=req.tools,
+            tool_choice=req.tool_choice,
+            parallel_tool_calls=req.parallel_tool_calls,
+        )
 
+    # Existing image-generation shortcut.
     if "generate image" in user_message.lower():
         if ":" in user_message:
             actual_prompt = user_message.split(":", 1)[1].strip()
         else:
             actual_prompt = user_message
+
         try:
             with gpu.acquire("IMAGEGEN"):
                 result = generate_image(actual_prompt)
+
             n = len(result["files"])
             urls = ", ".join(result["view_urls"])
+
             return openai_response(
-                f"Generated {n} image(s) via {result['workflow']} (seed {result['seed']}): {urls}"
+                f"Generated {n} image(s) via {result['workflow']} "
+                f"(seed {result['seed']}): {urls}"
             )
+
         except Exception as e:
             return openai_response(f"Image generation failed: {e}")
 
     model, gpu_lane = select_model_route(req.model)
+
     timeout = 180
+
     if model in {"local-vision", "local-agent"}:
         timeout = 300
-    elif model in {"local-vision-heavy", "local-coder", "local-reasoner"}:
+    elif model in {
+        "local-vision-heavy",
+        "local-coder",
+        "local-reasoner",
+    }:
         timeout = 600
+
     return route(
         model,
         req.messages,
@@ -326,11 +360,14 @@ async def _chat_dispatch(req: ChatRequest, user_message: str):
         timeout=timeout,
         stream=req.stream,
         respond_as=req.model,
+        tools=req.tools,
+        tool_choice=req.tool_choice,
+        parallel_tool_calls=req.parallel_tool_calls,
     )
 
 
 def _response_text(response) -> str:
-    """Best-effort extraction of the assistant's content from a chat response."""
+    """Best-effort extraction of assistant text from a non-streaming response."""
     try:
         return response["choices"][0]["message"]["content"] or ""
     except (KeyError, IndexError, TypeError):
@@ -338,107 +375,202 @@ def _response_text(response) -> str:
 
 
 def _sse_error_frames(public_model: str, message: str) -> bytes:
-    """A single well-formed chat.completion chunk + DONE terminator.
+    """Return one valid OpenAI-style error chunk followed by [DONE].
 
-    Used when the upstream returns non-200 or the request raises: LibreChat
-    parses each SSE frame and accesses delta.role, so a raw error body would
-    crash its agents-client. This shape mimics a normal completion and
-    displays the error text as the assistant's reply.
+    LibreChat expects valid chat.completion.chunk SSE frames even when the
+    upstream model fails. Returning arbitrary JSON/text here can break the
+    agent client.
     """
     chunk = {
         "id": f"err-{int(time.time())}",
         "object": "chat.completion.chunk",
         "created": int(time.time()),
         "model": public_model,
-        "choices": [{
-            "index": 0,
-            "delta": {"role": "assistant", "content": message},
-            "finish_reason": "stop",
-        }],
+        "choices": [
+            {
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "content": message,
+                },
+                "finish_reason": "stop",
+            }
+        ],
     }
+
     return (
-        b"data: " + json.dumps(chunk).encode("utf-8") + b"\n\n"
+        b"data: "
+        + json.dumps(chunk).encode("utf-8")
+        + b"\n\n"
         + b"data: [DONE]\n\n"
     )
 
 
-def route(model: str, messages: list, gpu_lane: str = "CPU", timeout: int = 180, stream: bool = False, respond_as: str | None = None):
-    headers = {"Content-Type": "application/json"}
+def route(
+    model: str,
+    messages: list,
+    gpu_lane: str = "CPU",
+    timeout: int = 180,
+    stream: bool = False,
+    respond_as: str | None = None,
+    tools: list | None = None,
+    tool_choice=None,
+    parallel_tool_calls: bool | None = None,
+):
+    """Forward an OpenAI-compatible chat request through LiteLLM.
+
+    Tool-related fields from LibreChat/MCP are preserved so vLLM can perform
+    native tool selection and emit OpenAI-compatible `tool_calls`.
+    """
+    headers = {
+        "Content-Type": "application/json",
+    }
+
     if LITELLM_MASTER_KEY:
         headers["Authorization"] = f"Bearer {LITELLM_MASTER_KEY}"
 
-    # The name we present in the response. Defaults to the upstream model name
-    # when not overridden, preserving prior behavior for non-LibreChat callers.
+    # Model name exposed back to LibreChat. The physical LiteLLM model may be
+    # different from the logical model requested by the client.
     public_model = respond_as or model
 
+    # Build the upstream request exactly once.
+    request_payload = {
+        "model": model,
+        "messages": messages,
+        "stream": stream,
+    }
+
+    # Preserve LibreChat/MCP tool definitions.
+    if tools:
+        request_payload["tools"] = tools
+
+    if tool_choice is not None:
+        request_payload["tool_choice"] = tool_choice
+
+    if parallel_tool_calls is not None:
+        request_payload["parallel_tool_calls"] = parallel_tool_calls
+
     if stream:
+
         def _generate():
             try:
                 with gpu.acquire(gpu_lane):
                     with requests.post(
                         f"{LITELLM_BASE}/v1/chat/completions",
-                        json={"model": model, "messages": messages, "stream": True},
+                        json=request_payload,
                         headers=headers,
                         timeout=timeout,
                         stream=True,
                     ) as r:
+
                         if r.status_code != 200:
                             body = r.text[:400]
+
                             yield _sse_error_frames(
                                 public_model,
-                                f"Model error ({model}) {r.status_code}: {body}",
+                                f"Model error ({model}) "
+                                f"{r.status_code}: {body}",
                             )
                             return
-                        # Iterate line-by-line so we never tear an SSE frame across
-                        # TCP chunks, and rewrite the model field per event.
+
+                        # Read complete SSE lines so a JSON frame is never
+                        # accidentally split across TCP chunks.
                         for line in r.iter_lines(decode_unicode=False):
                             if not line:
                                 continue
+
                             if line.startswith(b"data: "):
-                                payload = line[6:]
-                                if payload != b"[DONE]":
+                                event_payload = line[6:]
+
+                                if event_payload != b"[DONE]":
                                     try:
-                                        obj = json.loads(payload)
-                                        if isinstance(obj, dict) and "model" in obj:
+                                        obj = json.loads(event_payload)
+
+                                        if (
+                                            isinstance(obj, dict)
+                                            and "model" in obj
+                                        ):
                                             obj["model"] = public_model
-                                        payload = json.dumps(obj).encode("utf-8")
+
+                                        event_payload = json.dumps(
+                                            obj
+                                        ).encode("utf-8")
+
                                     except Exception:
+                                        # If a frame cannot be decoded, pass it
+                                        # through unchanged rather than killing
+                                        # the entire stream.
                                         pass
-                                yield b"data: " + payload + b"\n\n"
+
+                                yield (
+                                    b"data: "
+                                    + event_payload
+                                    + b"\n\n"
+                                )
+
                             else:
                                 yield line + b"\n\n"
-            except requests.exceptions.Timeout:
-                yield _sse_error_frames(public_model, f"Model request timed out ({model}).")
-            except Exception as e:
-                yield _sse_error_frames(public_model, f"Routing failed ({model}): {e}")
-        return StreamingResponse(_generate(), media_type="text/event-stream")
 
+            except requests.exceptions.Timeout:
+                yield _sse_error_frames(
+                    public_model,
+                    f"Model request timed out ({model}).",
+                )
+
+            except Exception as e:
+                yield _sse_error_frames(
+                    public_model,
+                    f"Routing failed ({model}): {e}",
+                )
+
+        return StreamingResponse(
+            _generate(),
+            media_type="text/event-stream",
+        )
+
+    # Non-streaming path.
     try:
         with gpu.acquire(gpu_lane):
             r = requests.post(
                 f"{LITELLM_BASE}/v1/chat/completions",
-                json={"model": model, "messages": messages, "stream": False},
+                json=request_payload,
                 headers=headers,
                 timeout=timeout,
             )
+
     except requests.exceptions.Timeout:
-        return openai_response(f"Model request timed out ({model}).")
+        return openai_response(
+            f"Model request timed out ({model})."
+        )
+
     except Exception as e:
-        return openai_response(f"Routing failed ({model}): {e}")
+        return openai_response(
+            f"Routing failed ({model}): {e}"
+        )
 
     if r.status_code != 200:
-        return openai_response(f"Model error ({model}): {r.status_code} {r.text[:500]}")
+        return openai_response(
+            f"Model error ({model}): "
+            f"{r.status_code} {r.text[:500]}"
+        )
 
     data = r.json()
+
     if isinstance(data, dict) and "model" in data:
         data["model"] = public_model
+
     return data
 
 
 def openai_response(content: str):
     return {
         "choices": [
-            {"message": {"role": "assistant", "content": content}}
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                }
+            }
         ]
     }
 

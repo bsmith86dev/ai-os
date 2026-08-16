@@ -16,7 +16,7 @@ services:
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
       - GRAPH_LLM_MODEL=${GRAPH_LLM_MODEL:-local-llm}
     volumes:
-      - ./data/graph-memory:/data
+      - /home/workbench/ai-os/data/graph-memory:/data
     depends_on:
       ai-litellm:
         condition: service_started
@@ -36,7 +36,7 @@ services:
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
       - CIE_LLM_MODEL=${CIE_LLM_MODEL:-local-llm}
     volumes:
-      - ./data/causal-engine:/data
+      - /home/workbench/ai-os/data/causal-engine:/data
     depends_on:
       ai-litellm:
         condition: service_started

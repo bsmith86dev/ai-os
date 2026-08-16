@@ -40,8 +40,8 @@ services:
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
     volumes:
-      - ./hf-cache:/cache
-      - ./data/tts-clone:/audit
+      - /home/workbench/ai-os/hf-cache:/cache
+      - /home/workbench/ai-os/data/tts-clone:/audit
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
       interval: 30s

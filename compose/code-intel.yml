@@ -21,8 +21,8 @@ services:
       - DATA_DIR=/data
       - WORKSPACE=/workspace
     volumes:
-      - ./data/code-intel:/data
-      - ./workspace:/workspace:ro
+      - /home/workbench/ai-os/data/code-intel:/data
+      - /home/workbench/ai-os/workspace:/workspace:ro
     depends_on:
       rag-worker:
         condition: service_started

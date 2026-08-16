@@ -32,8 +32,8 @@ services:
     ports:
       - "127.0.0.1:8010:8000"
     volumes:
-      - ./hf-cache:/cache
-      - ./models/Qwen2.5-Coder-7B-Instruct:/models/Qwen2.5-Coder-7B-Instruct:ro
+      - /home/workbench/ai-os/hf-cache:/cache
+      - /home/workbench/ai-os/models/Qwen2.5-Coder-7B-Instruct:/models/Qwen2.5-Coder-7B-Instruct:ro
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/v1/models', timeout=3); sys.exit(0)"]
       interval: 30s
@@ -72,7 +72,7 @@ services:
     ports:
       - "127.0.0.1:8007:8000"
     volumes:
-      - ./hf-cache:/cache
+      - /home/workbench/ai-os/hf-cache:/cache
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/v1/models', timeout=3); sys.exit(0)"]
       interval: 30s
@@ -105,7 +105,7 @@ services:
     ports:
       - "127.0.0.1:8002:8000"
     volumes:
-      - ./hf-cache:/cache
+      - /home/workbench/ai-os/hf-cache:/cache
     networks:
       - ai-network
 
@@ -124,7 +124,7 @@ services:
       HF_HOME: /cache
       CUDA_VISIBLE_DEVICES: ""
     volumes:
-      - ./hf-cache:/cache
+      - /home/workbench/ai-os/hf-cache:/cache
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3); sys.exit(0)"]
       interval: 30s
@@ -152,9 +152,9 @@ services:
       # fixes sm_120 TorchScript codegen.
       PYTORCH_JIT: "0"
     volumes:
-      - ./data/comfyui:/comfyui
+      - /home/workbench/ai-os/data/comfyui:/comfyui
       - video_raw_staging:/comfyui/ComfyUI/output/video
-      - ./comfyui/workflows:/comfyui/ComfyUI/user/default/workflows/curated:ro
+      - /home/workbench/ai-os/comfyui/workflows:/comfyui/ComfyUI/user/default/workflows/curated:ro
     networks:
       - generation-network
 

@@ -10,39 +10,83 @@ endpoints:
     - name: "Local AI"
       baseURL: http://ai-orchestrator:8000/v1
       apiKey: dummy
+
       models:
-        default: ["local-hermes", "local-llm", "local-coder", "local-vision"]
+        default:
+          - "local-hermes"
+          - "local-hermes-ollama"
+          - "local-llm"
+          - "local-coder"
+          - "local-reasoner"
+          - "local-agent"
+          - "local-vision"
+          - "local-vision-heavy"
         fetch: false
+
       titleConvo: true
       titleModel: local-hermes
       summarize: false
       summaryModel: local-hermes
       forcePrompt: false
 
-# Pin a default spec so post-restart chats land on the working "Local AI"
-# endpoint instead of LibreChat's built-in agents endpoint, which 400s with
-# "agent_id is required in request body" when no agent has been selected.
 modelSpecs:
   prioritize: true
+
   list:
     - name: "local-hermes"
-      label: "Local Hermes (GPU — Hermes 3 8B)"
+      label: "Qwen3 8B — Fast GPU"
       default: true
       preset:
         endpoint: "Local AI"
         model: "local-hermes"
+
     - name: "local-llm"
-      label: "Local LLM (Qwen 2.5 14B)"
+      label: "Qwen2.5 14B — General CPU"
       preset:
         endpoint: "Local AI"
         model: "local-llm"
+
+    - name: "local-hermes-ollama"
+      label: "Hermes 3 8B — CPU Fallback"
+      preset:
+        endpoint: "Local AI"
+        model: "local-hermes-ollama"
+
     - name: "local-coder"
-      label: "Local Coder (Qwen 2.5 Coder 7B)"
+      label: "Qwen2.5 Coder 7B — GPU"
       preset:
         endpoint: "Local AI"
         model: "local-coder"
+
+    - name: "local-reasoner"
+      label: "DeepSeek R1 32B — Reasoning"
+      preset:
+        endpoint: "Local AI"
+        model: "local-reasoner"
+
+    - name: "local-agent"
+      label: "GPT-OSS 20B — Tool Model"
+      preset:
+        endpoint: "Local AI"
+        model: "local-agent"
+
     - name: "local-vision"
-      label: "Local Vision (Qwen 2.5-VL 7B)"
+      label: "Qwen2.5-VL 7B — Fast Vision"
       preset:
         endpoint: "Local AI"
         model: "local-vision"
+
+    - name: "local-vision-heavy"
+      label: "Qwen3-VL 30B — Heavy Vision"
+      preset:
+        endpoint: "Local AI"
+        model: "local-vision-heavy"
+
+mcpServers:
+  filesystem:
+    type: stdio
+    command: npx
+    args:
+      - "-y"
+      - "@modelcontextprotocol/server-filesystem"
+      - "/mnt/mcp-readonly"

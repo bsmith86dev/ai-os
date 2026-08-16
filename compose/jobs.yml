@@ -14,7 +14,7 @@ services:
       -l 0.0.0.0:4222
       -m 8222
     volumes:
-      - ./data/nats:/data
+      - /home/workbench/ai-os/data/nats:/data
     networks:
       - generation-network
 
@@ -41,24 +41,24 @@ services:
       - MEMORY_EVENTS_PATH=/memory/events.jsonl
       - WORKFLOWS_DIR=/workflows
     volumes:
-      - ./comfyui/workflows:/workflows:ro
+      - /home/workbench/ai-os/comfyui/workflows:/workflows:ro
       - video_raw_staging:/raw-video:ro
-      - ./data/video/verified:/verified-video
-      - ./data/memory:/memory
+      - /home/workbench/ai-os/data/video/verified:/verified-video
+      - /home/workbench/ai-os/data/memory:/memory
       - type: bind
-        source: ./secrets/c2pa/private-key.pem
+        source: /home/workbench/ai-os/secrets/c2pa/private-key.pem
         target: /run/secrets/c2pa/private-key.pem
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ./secrets/c2pa/certificate.pem
+        source: /home/workbench/ai-os/secrets/c2pa/certificate.pem
         target: /run/secrets/c2pa/certificate.pem
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ./secrets/c2pa/root-certificate.pem
+        source: /home/workbench/ai-os/secrets/c2pa/root-certificate.pem
         target: /run/secrets/c2pa/root-certificate.pem
         read_only: true
         bind:

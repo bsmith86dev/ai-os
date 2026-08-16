@@ -25,7 +25,7 @@ services:
       # Do not expose CUDA to default Ollama. This keeps the 5090 idle after boot.
       CUDA_VISIBLE_DEVICES: ""
     volumes:
-      - ./data/ollama:/root/.ollama
+      - /home/workbench/ai-os/data/ollama:/root/.ollama
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 20s
@@ -51,7 +51,7 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:
-      - ./litellm.config.yaml:/app/config.yaml:ro
+      - /home/workbench/ai-os/litellm.config.yaml:/app/config.yaml:ro
     command: ["--config", "/app/config.yaml", "--port", "4000", "--host", "0.0.0.0"]
     depends_on:
       ollama:
@@ -130,10 +130,10 @@ services:
       - MEMORY_LOG_CONTENT=${MEMORY_LOG_CONTENT:-1}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ./data/memory:/memory
-      - ./comfyui/workflows:/workflows:ro
-      - ./data/video/verified:/verified-video:ro
-      - ./data/comfyui/ComfyUI/output:/comfy-images:ro
+      - /home/workbench/ai-os/data/memory:/memory
+      - /home/workbench/ai-os/comfyui/workflows:/workflows:ro
+      - /home/workbench/ai-os/data/video/verified:/verified-video:ro
+      - /home/workbench/ai-os/data/comfyui/ComfyUI/output:/comfy-images:ro
     depends_on:
       ai-litellm:
         condition: service_started
